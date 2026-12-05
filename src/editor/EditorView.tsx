@@ -650,6 +650,27 @@ export function EditorView({
   /** A line to keep at the top while lines wrap anew, once a view has the wrap `key`. */
   const keepTopRef = useRef<{ line: number; key: string; tries: number } | null>(null)
 
+  // The scroll position, kept as the editor unmounts (its tab hidden) for the
+  // next one to scroll back to. A layout effect's cleanup runs while the
+  // scroller is still in the page; a passive one's runs after React let go of
+  // it. Before a view arrived, the position still to restore is kept instead.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    return () => {
+      if (scroller) {
+        saveScroll(
+          documentId,
+          documentView,
+          restoreScrollRef.current ?? { top: scroller.scrollTop, left: scroller.scrollLeft },
+        )
+      }
+    }
+  }, [documentId, documentView])
+
+  /** The rows to fetch: those on screen, or until the first view, those a restore scrolls to. */
+  const wantedViewport = (lineHeight: number, zone: Zones): Viewport =>
+    viewportFor(scrollRef.current, lineHeight, zone, restoreScrollRef.current?.top)
+
   // Focusing must not scroll: the input spans the cursor's whole line.
   const focusInput = () => inputRef.current?.focus({ preventScroll: true })
 
@@ -731,13 +752,14 @@ export function EditorView({
     // result). It is cleared only once a view reflecting it has arrived, so
     // a mount that is torn down early (React StrictMode) does not lose it.
     const pending = pendingSelection(documentId)
+    if (pending) {
+      restoreScrollRef.current = null
+    }
+    // A tab shown again starts with the rows it scrolls back to.
     const session = new EditorSession(
       documentId,
       documentView,
-      withWrap(
-        viewportFor(scrollRef.current, lineHeightRef.current, zoneRef.current),
-        wrapOptionsRef.current,
-      ),
+      withWrap(wantedViewport(lineHeightRef.current, zoneRef.current), wrapOptionsRef.current),
       (next, reflected) => {
         receivedAtRef.current = performance.now()
         const previous = viewRef.current
@@ -766,7 +788,6 @@ export function EditorView({
     sessionRef.current = session
     const unregister = registerBeforeSave(documentId, () => session.idle())
     if (pending) {
-      restoreScrollRef.current = null
       session.dispatch({ type: 'setCursor', position: pending.start, extend: false, add: false })
       revealRef.current = {
         mode: 'centerIfOutside',
@@ -780,13 +801,6 @@ export function EditorView({
     }
     focusInput()
     return () => {
-      const scroller = scrollRef.current
-      if (scroller) {
-        saveScroll(documentId, documentView, {
-          top: scroller.scrollTop,
-          left: scroller.scrollLeft,
-        })
-      }
       unregister()
       closePeekIn(documentId, documentView)
       session.dispose()
@@ -876,7 +890,7 @@ export function EditorView({
 
   // A different font size changes which lines are visible.
   useEffect(() => {
-    sessionRef.current?.setViewport(viewportFor(scrollRef.current, lineHeight, zoneRef.current))
+    sessionRef.current?.setViewport(wantedViewport(lineHeight, zoneRef.current))
   }, [lineHeight])
 
   const findQuery = find?.query ?? null
@@ -2618,7 +2632,7 @@ export function EditorView({
 
   // The rows on screen change as zones (a peek) open, close, or are resized.
   useEffect(() => {
-    sessionRef.current?.setViewport(viewportFor(scrollRef.current, lineHeight, zones))
+    sessionRef.current?.setViewport(wantedViewport(lineHeight, zones))
   }, [zones, lineHeight])
 
   const primaryCaret: Rect | undefined = overlay.carets.find(c => c.primary)
@@ -3491,17 +3505,28 @@ function samePosition(a: Position, b: Position): boolean {
   return a.line === b.line && a.column === b.column
 }
 
-function visibleRange(scroller: HTMLElement, lineHeight: number, zone: Zones): [number, number] {
-  const first = rowAtY(scroller.scrollTop, lineHeight, zone)
-  const last = rowAtY(scroller.scrollTop + scroller.clientHeight, lineHeight, zone)
+function visibleRange(
+  scroller: HTMLElement,
+  lineHeight: number,
+  zone: Zones,
+  top = scroller.scrollTop,
+): [number, number] {
+  const first = rowAtY(top, lineHeight, zone)
+  const last = rowAtY(top + scroller.clientHeight, lineHeight, zone)
   return [first, last + 2]
 }
 
-function viewportFor(scroller: HTMLElement | null, lineHeight: number, zone: Zones): Viewport {
+/** The rows to fetch for `scroller`, or for it scrolled to `top`. */
+function viewportFor(
+  scroller: HTMLElement | null,
+  lineHeight: number,
+  zone: Zones,
+  top?: number,
+): Viewport {
   if (!scroller) {
     return { startRow: 0, endRow: OVERSCAN * 2 }
   }
-  const [first, last] = visibleRange(scroller, lineHeight, zone)
+  const [first, last] = visibleRange(scroller, lineHeight, zone, top)
   return { startRow: Math.max(0, first - OVERSCAN), endRow: last + OVERSCAN }
 }
 

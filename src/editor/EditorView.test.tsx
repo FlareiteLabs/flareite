@@ -5,7 +5,7 @@ import type { EditorOp, Viewport, WireView as View } from '../ipc/editor'
 import { appearance } from '../state/appearance'
 import { editorStatus } from '../state/editorStatus'
 import { contextMenuStore } from '../components/contextMenuState'
-import { editorFor } from './activeEditor'
+import { editorFor, savedScroll, saveScroll } from './activeEditor'
 import { EditorView } from './EditorView'
 import type { EditorTransport } from './session'
 
@@ -596,5 +596,48 @@ describe('EditorView language server editing', () => {
     expect(labels).toEqual(['Add missing import', null, 'Extract into function'])
     await act(async () => menu.entries[0]!.run())
     expect(lsp.applyCodeAction).toHaveBeenCalledWith(4, 0)
+  })
+})
+
+describe('scroll position of a hidden tab', () => {
+  // Its own document: positions are kept for the whole run.
+  const id = 70
+  const lines = Array.from({ length: 500 }, (_, line) => `line ${line}`)
+  afterEach(() => saveScroll(id, 0, null))
+
+  function mount(transport: EditorTransport) {
+    const { container, unmount } = render(
+      <EditorView documentId={id} title="long.rs" transport={transport} />,
+    )
+    return { scroller: container.querySelector<HTMLElement>('.editor-view')!, unmount }
+  }
+
+  it('scrolls back to where it was when the tab is shown again', async () => {
+    const { transport } = fakeTransport(makeView(lines, { documentId: id }))
+    const first = mount(transport)
+    await act(async () => {})
+    first.scroller.scrollTop = 2000
+    first.scroller.scrollLeft = 30
+    first.unmount()
+    expect(savedScroll(id, 0)).toEqual({ top: 2000, left: 30 })
+
+    const again = fakeTransport(makeView(lines, { documentId: id })).transport
+    const second = mount(again)
+    await act(async () => {})
+    // The first view fetched already has the rows it scrolls back to.
+    const row = Math.floor(2000 / appearance.get().lineHeight)
+    const [, , viewport] = vi.mocked(again.view).mock.calls[0]!
+    expect(viewport.startRow).toBeLessThanOrEqual(row)
+    expect(viewport.endRow).toBeGreaterThan(row)
+    expect(second.scroller.scrollTop).toBe(2000)
+    expect(second.scroller.scrollLeft).toBe(30)
+  })
+
+  it('keeps the position of a tab hidden again before its first view arrived', async () => {
+    saveScroll(id, 0, { top: 2000, left: 0 })
+    const { transport } = fakeTransport(makeView(lines, { documentId: id }))
+    vi.mocked(transport.view).mockReturnValue(new Promise(() => {}))
+    mount(transport).unmount()
+    expect(savedScroll(id, 0)).toEqual({ top: 2000, left: 0 })
   })
 })
