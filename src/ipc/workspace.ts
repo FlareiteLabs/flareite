@@ -181,8 +181,22 @@ export interface SettingsSchema {
 }
 
 export interface SavedUi {
+  /** The open folder's layout (ADR 0062). */
   layout: Record<string, unknown>
+  /** What applies whichever folder is open (zoom, minimap). */
+  shared: Record<string, unknown>
   activeFile: string | null
+  /** Sent back with each save, so a save for another folder is dropped. */
+  generation: number
+}
+
+/** Where a switch of folder goes. */
+export type SwitchTarget = { kind: 'folder'; path: string } | { kind: 'pick' } | { kind: 'none' }
+
+/** A folder opened recently. */
+export interface RecentFolder {
+  path: string
+  name: string
 }
 
 export type AppEvent =
@@ -296,9 +310,20 @@ export type AppEvent =
     }
 
 export const getWorkspace = () => call<WorkspaceInfo | null>('workspace_get')
-export const openWorkspace = (path: string) => call<WorkspaceInfo>('workspace_open', { path })
-export const openWorkspaceDialog = () => call<WorkspaceInfo | null>('workspace_open_dialog')
-export const closeWorkspace = () => call<void>('workspace_close')
+/**
+ * Switches to another folder (or none), first asking about unsaved
+ * changes. Resolves to whether it switched; the workbench then loads again.
+ * `layout` starts a folder opened for the first time, and `files` open in
+ * it too.
+ */
+export const switchWorkspace = (
+  target: SwitchTarget,
+  layout: Record<string, unknown>,
+  files: readonly string[] = [],
+) => call<boolean>('workspace_switch', { target, layout, files })
+/** Folders opened recently, most recently first (not the open one). */
+export const recentFolders = () => call<RecentFolder[]>('workspace_recent')
+export const forgetRecentFolder = (path: string) => call<void>('workspace_forget_recent', { path })
 /** Trusts the open folder (or, with `parent`, the folder it's in), or records that the user doesn't. */
 export const setWorkspaceTrust = (trusted: boolean, parent: boolean) =>
   call<void>('workspace_set_trust', { trusted, parent })
@@ -421,8 +446,12 @@ export const setSchemaCommands = (commands: SchemaCommand[]) =>
 export const folderSettingsFilePath = () => call<string>('settings_folder_file')
 
 export const getSavedUi = () => call<SavedUi>('ui_state_get')
-export const saveUi = (layout: Record<string, unknown>, activeFile: string | null) =>
-  call<void>('ui_state_save', { layout, activeFile })
+export const saveUi = (
+  layout: Record<string, unknown>,
+  shared: Record<string, unknown>,
+  activeFile: string | null,
+  generation: number,
+) => call<void>('ui_state_save', { layout, shared, activeFile, generation })
 
 /** Subscribes to backend notifications. Does nothing outside the desktop app. */
 export function subscribeToEvents(onEvent: (event: AppEvent) => void): void {

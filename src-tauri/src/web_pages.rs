@@ -241,6 +241,22 @@ pub fn web_page_close(
   Ok(())
 }
 
+/// Closes every view: the workbench is switching folders, and its layout
+/// tabs are put away.
+pub fn close_all(app: &AppHandle) {
+  let views: Vec<View> = app
+    .state::<WebPagesState>()
+    .views()
+    .drain()
+    .map(|(_, view)| view)
+    .collect();
+  for view in views {
+    if let Err(error) = view.webview.close() {
+      tracing::warn!(%error, "can't close a web page");
+    }
+  }
+}
+
 /// Moves the views in `window`, which is closing, into the main window,
 /// hidden, so they outlive it: their tabs may show them again.
 pub fn rescue(app: &AppHandle, window: &tauri::Window) {

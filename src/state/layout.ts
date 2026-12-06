@@ -178,6 +178,53 @@ export function updateSections(
   }))
 }
 
+/** What applies whichever folder is open; the rest is the folder's (ADR 0062). */
+const SHARED_KEYS = ['zoom', 'minimapVisible'] as const
+
+/** The layout as saved: the folder's part and the shared part. */
+function savedParts(layout: Layout): {
+  folder: Record<string, unknown>
+  shared: Record<string, unknown>
+} {
+  const folder: Record<string, unknown> = {
+    ...layout,
+    expanded: layout.expanded.slice(0, MAX_EXPANDED),
+  }
+  const shared: Record<string, unknown> = {}
+  for (const key of SHARED_KEYS) {
+    shared[key] = layout[key]
+    delete folder[key]
+  }
+  return { folder, shared }
+}
+
+/** The session the layout was loaded from (`ui_state_get`). */
+let generation = 0
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Saves the layout (and the active file) now. */
+export async function saveLayoutNow(): Promise<void> {
+  clearTimeout(saveTimer)
+  if (!isDesktop() || generation === 0) {
+    return
+  }
+  const { documents, activeId } = documentsStore.get()
+  const active = documents.find(document => document.id === activeId)?.path ?? null
+  const { folder, shared } = savedParts(layoutStore.get())
+  await saveUi(folder, shared, active, generation)
+}
+
+/**
+ * The layout a folder opened for the first time starts with: this one,
+ * with `folderPart` making the folder's part of it (the dock without its
+ * tabs, say).
+ */
+export function layoutForNewFolder(
+  folderPart: (layout: Record<string, unknown>) => Record<string, unknown>,
+): Record<string, unknown> {
+  return folderPart(savedParts(layoutStore.get()).folder)
+}
+
 /**
  * Loads the saved layout, then saves changes to it (and to the active file)
  * after they settle. Returns the saved active file path, if any.
@@ -187,19 +234,15 @@ export async function restoreLayout(): Promise<string | null> {
     return null
   }
   const saved = await getSavedUi()
-  layoutStore.set(parseLayout(saved.layout))
+  generation = saved.generation
+  const shared = Object.fromEntries(
+    SHARED_KEYS.filter(key => key in saved.shared).map(key => [key, saved.shared[key]]),
+  )
+  layoutStore.set(parseLayout({ ...saved.layout, ...shared }))
 
-  let timer: ReturnType<typeof setTimeout> | undefined
   const scheduleSave = () => {
-    clearTimeout(timer)
-    timer = setTimeout(() => {
-      const { documents, activeId } = documentsStore.get()
-      const active = documents.find(document => document.id === activeId)?.path ?? null
-      const layout = layoutStore.get()
-      void saveUi({ ...layout, expanded: layout.expanded.slice(0, MAX_EXPANDED) }, active).catch(
-        () => {},
-      )
-    }, SAVE_DELAY_MS)
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => void saveLayoutNow().catch(() => {}), SAVE_DELAY_MS)
   }
   layoutStore.subscribe(scheduleSave)
   documentsStore.subscribe(scheduleSave)

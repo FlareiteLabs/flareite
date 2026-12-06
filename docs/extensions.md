@@ -1456,6 +1456,12 @@ shows that tab. An `option` layout's tab doesn't: opening the file opens its tex
 own, so it can be edited beside the layout. Tabs are the workbench's, like viewers': they're
 saved with the window and restored, and stay open when their extension stops.
 
+Tabs are saved with their folder ([ADR 0062](adr/0062-a-layout-for-each-folder.md)). When the
+user opens another folder, the open folder's tabs are put away without `closed`, so an extension
+should keep what a tab holds (in `workspace` storage, say): they leave `tabs()`, a
+`folder-changed` event follows, and they come back `restored` when the folder opens again. On
+`folder-changed`, stop work for tabs that are no longer listed.
+
 **Filling a tab in.** A `layout-fill` event says which tab and why:
 
 | Reason     | When                                                                       | The extension            |
@@ -1464,7 +1470,7 @@ saved with the window and restored, and stay open when their extension stops.
 | `restored` | It came back without a layout: with the window, or the extension restarted | sets its layout          |
 | `resized`  | Its width (`width`, pixels) crossed one of its `breakpoints`               | may set another          |
 | `ready`    | Its documents are open: `documents(tab)` lists their ids                   | reads and decorates them |
-| `closed`   | It closed                                                                  | forgets it               |
+| `closed`   | It closed (not when put away with its folder)                              | forgets it               |
 
 **`set-layout(tab, layout)`** says what an open tab shows (it returns `false` if the tab isn't
 open):

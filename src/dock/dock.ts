@@ -69,7 +69,7 @@ import {
 import { setActiveLayoutTab } from '../state/extensions'
 import { layoutStore, updateLayout, type SavedWindow } from '../state/layout'
 import { notify, reportError } from '../state/notifications'
-import { openFolder } from '../state/workspace'
+import { openFolder, setNewFolderLayout } from '../state/workspace'
 import {
   closePreview,
   previewsStore,
@@ -784,6 +784,32 @@ async function restoreTerminalSlots(): Promise<void> {
 
 // Persist with the rest of the layout, after it has been restored.
 dockStore.subscribe(() => updateLayout({ dock: serializeDock() }))
+
+/**
+ * The dock a folder opened for the first time starts with (ADR 0062): this
+ * arrangement of views, without tabs of documents, terminals, pages, or
+ * layouts, and with the explorer showing.
+ */
+export function dockForNewFolder(layout: DockLayout = dockStore.get()): DockLayout {
+  const views = parseDock(serializeDock(layout), item => item.startsWith('view:'))
+  if (!views) {
+    return defaultDock({ viewsHidden: false })
+  }
+  const explorer = viewItem('explorer')
+  const group = groupOf(views, explorer)
+  return group ? setHidden(activateItem(views, explorer), group.id, false) : views
+}
+
+setNewFolderLayout(saved => {
+  const dock = dockForNewFolder()
+  const windows = new Set((dock.windows ?? []).map(window => window.id))
+  const placed = layoutStore.get().windows
+  return {
+    ...saved,
+    dock,
+    windows: Object.fromEntries(Object.entries(placed).filter(([id]) => windows.has(id))),
+  }
+})
 
 // Showing, hiding, and moving.
 
@@ -1626,15 +1652,25 @@ function placeDocument(id: number, target: DropTarget): ItemId {
 }
 
 /**
- * Opens files and folders dropped from another program: the files at
- * `target` (the first there, the rest after it), or where documents open for
- * `null`, then the first folder as the open folder.
+ * Opens files and folders dropped from another program: the first folder
+ * as the open folder, with the files open in it; else (no folder, or it's
+ * the open one, or the user cancelled) the files at `target` (the first
+ * there, the rest after it), or where documents open for `null`.
  */
 export async function openDroppedFiles(
   files: readonly string[],
   folders: readonly string[],
   target: DropTarget | null,
 ): Promise<void> {
+  const [folder, ...others] = folders
+  if (folder) {
+    if (others.length > 0) {
+      notify('info', `Flareite opens one folder at a time, so it opened ${baseName(folder)}.`)
+    }
+    if (await openFolder(folder, files)) {
+      return
+    }
+  }
   let next = target
   let last: ItemId | null = null
   for (const path of files) {
@@ -1647,13 +1683,6 @@ export async function openDroppedFiles(
   }
   if (last) {
     showItem(last)
-  }
-  const [folder, ...others] = folders
-  if (folder) {
-    if (others.length > 0) {
-      notify('info', `Flareite opens one folder at a time, so it opened ${baseName(folder)}.`)
-    }
-    await openFolder(folder)
   }
 }
 

@@ -10,7 +10,7 @@ import {
 } from 'react'
 import { CopyMinus, FilePlus, FolderOpen, FolderPlus } from 'lucide-react'
 import { executeCommand, primaryKeybinding, getCommand } from '../commands/registry'
-import type { DirectoryEntry } from '../ipc/workspace'
+import { recentFolders, type DirectoryEntry, type RecentFolder } from '../ipc/workspace'
 import { openContextMenu, type MenuEntry } from '../components/contextMenuState'
 import { elementAt, startDrag, useDropTarget, type Drag } from '../components/drag'
 import { isMac } from '../editor/keymap'
@@ -265,6 +265,7 @@ export function ExplorerPanel() {
         <button type="button" className="panel-button" onClick={() => void openFolder()}>
           Open Folder…
         </button>
+        <RecentFolders />
       </div>
     )
   }
@@ -893,4 +894,49 @@ function indent(depth: number) {
 
 function rowId(path: string): string {
   return `explorer-${encodeURIComponent(path)}`
+}
+
+/** Most recent folders listed while no folder is open. */
+const RECENT_SHOWN = 5
+
+/** Folders opened recently, to open one again. */
+function RecentFolders() {
+  const [recent, setRecent] = useState<readonly RecentFolder[]>([])
+  useEffect(() => {
+    let current = true
+    recentFolders()
+      .then(folders => {
+        if (current) {
+          setRecent(folders.slice(0, RECENT_SHOWN))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [])
+  if (recent.length === 0) {
+    return null
+  }
+  return (
+    <section className="explorer-recent" aria-labelledby="explorer-recent-title">
+      <h3 id="explorer-recent-title" className="explorer-recent__title">
+        Recent
+      </h3>
+      <ul className="explorer-recent__list">
+        {recent.map(folder => (
+          <li key={folder.path}>
+            <button
+              type="button"
+              className="explorer-recent__folder"
+              title={folder.path}
+              onClick={() => void openFolder(folder.path)}
+            >
+              {folder.name}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }

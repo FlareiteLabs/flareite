@@ -143,7 +143,7 @@ pub fn open_startup_files(app: &AppHandle, files: Vec<PathBuf>, crashed: Option<
       if let Some(crashed) = crashed {
         crate::backups::restore(&task_app, crashed);
       }
-      let active = task_app.state::<UiStateStore>().get().active_file;
+      let active = task_app.state::<UiStateStore>().session().active_file;
       let mut failed = Vec::new();
       for file in files {
         if token.is_cancelled() {

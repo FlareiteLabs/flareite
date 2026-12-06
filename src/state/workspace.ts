@@ -5,8 +5,8 @@
  */
 import * as ipc from '../ipc/workspace'
 import type { DirectoryEntry, WorkspaceInfo } from '../ipc/workspace'
-import { layoutStore, updateLayout } from './layout'
-import { showView } from './viewRequests'
+import { layoutForNewFolder, layoutStore, saveLayoutNow, updateLayout } from './layout'
+import { openQuickPick } from '../components/paletteState'
 import { reportError } from './notifications'
 import { createStore } from './store'
 
@@ -54,28 +54,88 @@ export async function loadWorkspace(): Promise<void> {
   }
 }
 
-/** Opens a folder the user picks, or `path` (a folder dropped on the window). */
-export async function openFolder(path?: string): Promise<void> {
+/**
+ * The folder's part of the layout a folder opened for the first time
+ * starts with, given the open folder's; set by the dock (which imports
+ * this module) to keep the arrangement without the tabs.
+ */
+let newFolderLayout: (layout: Record<string, unknown>) => Record<string, unknown> = () => ({})
+
+export function setNewFolderLayout(
+  make: (layout: Record<string, unknown>) => Record<string, unknown>,
+): void {
+  newFolderLayout = make
+}
+
+/** Reloads the workbench, to show the folder switched to. Replaced in tests. */
+let reloadWorkbench = () => window.location.reload()
+
+export function setReloadWorkbench(replacement: () => void): void {
+  reloadWorkbench = replacement
+}
+
+/**
+ * Switches to another folder, or to none (ADR 0062): the open folder's
+ * layout is saved, the user is asked about unsaved changes, and the
+ * workbench loads again with the other folder's layout (or, the first time,
+ * this arrangement without its tabs). `files` open in the other folder.
+ * Resolves to whether it switched.
+ */
+async function switchTo(target: ipc.SwitchTarget, files: readonly string[] = []): Promise<boolean> {
+  await saveLayoutNow().catch(() => {})
+  const switched = await ipc.switchWorkspace(
+    target,
+    layoutForNewFolder(layout => ({ ...newFolderLayout(layout), expanded: [] })),
+    files,
+  )
+  if (switched) {
+    reloadWorkbench()
+  }
+  return switched
+}
+
+/**
+ * Opens a folder the user picks, or `path` (a folder dropped on the
+ * window), in place of the open one. Resolves to whether it did: not if the
+ * user cancelled, or it's the open folder. `files` open in it.
+ */
+export async function openFolder(path?: string, files: readonly string[] = []): Promise<boolean> {
   try {
-    const info = await (path === undefined ? ipc.openWorkspaceDialog() : ipc.openWorkspace(path))
-    if (info) {
-      updateLayout({ expanded: [] })
-      showView('explorer')
-      setWorkspace(info)
-    }
+    return await switchTo(path === undefined ? { kind: 'pick' } : { kind: 'folder', path }, files)
   } catch (error) {
     reportError('Opening the folder', error)
+    return false
   }
 }
 
 export async function closeFolder(): Promise<void> {
   try {
-    await ipc.closeWorkspace()
-    updateLayout({ expanded: [] })
-    setWorkspace(null)
+    await switchTo({ kind: 'none' })
   } catch (error) {
     reportError('Closing the folder', error)
   }
+}
+
+/** Shows the folders opened recently, to open one. */
+export async function openRecent(): Promise<void> {
+  let recent: ipc.RecentFolder[]
+  try {
+    recent = await ipc.recentFolders()
+  } catch (error) {
+    reportError('Listing recent folders', error)
+    return
+  }
+  openQuickPick({
+    placeholder: recent.length > 0 ? 'Open a recent folder' : 'No folders opened recently',
+    items: [
+      ...recent.map(folder => ({
+        label: folder.name,
+        detail: folder.path,
+        run: () => void openFolder(folder.path),
+      })),
+      { label: 'Open Folder…', run: () => void openFolder() },
+    ],
+  })
 }
 
 async function load(path: string): Promise<void> {

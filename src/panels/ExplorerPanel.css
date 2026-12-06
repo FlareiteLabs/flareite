@@ -71,6 +71,34 @@
   background: var(--color-button-hover-background);
 }
 
+.explorer-recent__title {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.explorer-recent__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.explorer-recent__folder {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-link);
+  cursor: pointer;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-recent__folder:hover {
+  text-decoration: underline;
+}
+
 .explorer-tree__icon {
   flex: none;
   color: var(--color-explorer-file-icon);

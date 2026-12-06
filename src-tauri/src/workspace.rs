@@ -129,9 +129,9 @@ pub fn open(app: &AppHandle, path: &Path) -> Result<WorkspaceInfo, CommandError>
     app.state::<LspState>().restart_all(app);
   }
 
-  app
-    .state::<UiStateStore>()
-    .update(|state| state.workspace = Some(root.clone()));
+  let store = app.state::<UiStateStore>();
+  store.update(|state| state.workspace = Some(root.clone()));
+  store.note_recent(&root);
   tracing::info!(root = %root.display(), trust = ?info.trust, "opened workspace");
   events::emit(
     app,
@@ -342,14 +342,192 @@ fn reload_if_open(app: &AppHandle, path: &Path) {
   }
 }
 
-/// Reopens the workspace saved from the previous session, if it still exists.
+/// Reopens the workspace saved from the previous session, if it still
+/// exists. If it doesn't, no folder's session is used instead.
 pub fn restore(app: &AppHandle) {
-  if let Some(root) = app.state::<UiStateStore>().get().workspace
-    && root.is_dir()
-    && let Err(error) = open(app, &root)
-  {
-    tracing::warn!(message = %error.message, "could not restore workspace");
+  let store = app.state::<UiStateStore>();
+  let Some(root) = store.get().workspace else {
+    return;
+  };
+  let opened = root.is_dir()
+    && open(app, &root)
+      .inspect_err(|error| tracing::warn!(message = %error.message, "could not restore workspace"))
+      .is_ok();
+  if !opened {
+    store.update(|state| state.workspace = None);
+    store.switch_session(None, serde_json::Value::Object(serde_json::Map::new()));
   }
+}
+
+/// Closes the open folder, if one is.
+fn close(app: &AppHandle) {
+  let previous = app.state::<WorkspaceState>().lock().take();
+  if let Some(previous) = previous {
+    previous.cancel.store(true, Ordering::Relaxed);
+    tracing::info!(root = %previous.root.display(), "closed workspace");
+    app.state::<LspState>().restart_all(app);
+    if let Some(host) = app.state::<ExtensionsState>().host() {
+      host.folder_changed();
+    }
+    let _ = crate::settings::folder_changed(app, false);
+  }
+  app.state::<UiStateStore>().update(|ui| ui.workspace = None);
+  events::emit(app, AppEvent::WorkspaceChanged { workspace: None });
+}
+
+/// Switches the workbench to another folder, or to none (ADR 0062): the
+/// open folder's tabs are put away (documents closed, terminals ended,
+/// layout tabs, previews, viewers, web pages, and windows put away), the
+/// other folder opens, its session's files open, and the workbench then
+/// loads again with that session's layout. `layout` starts the session of a
+/// folder opened for the first time; `files` open in it too, the last one
+/// active. Unsaved changes must have been dealt with.
+pub fn switch(
+  app: &AppHandle,
+  folder: Option<PathBuf>,
+  layout: serde_json::Value,
+  files: Vec<PathBuf>,
+) -> Result<(), CommandError> {
+  if let Some(folder) = &folder
+    && !folder.is_dir()
+  {
+    return Err(CommandError::new(
+      "notADirectory",
+      format!("{} is not a folder.", folder.display()),
+    ));
+  }
+  let store = app.state::<UiStateStore>();
+  // First, so nothing put away is recorded in the session left.
+  store.switch_session(folder.as_deref(), layout);
+  put_away(app);
+  match &folder {
+    Some(folder) => {
+      if let Err(error) = open(app, folder) {
+        // Gone since it was looked at: no folder, then.
+        tracing::warn!(message = %error.message, "could not open the folder switched to");
+        store.switch_session(None, serde_json::Value::Object(serde_json::Map::new()));
+        close(app);
+      }
+    }
+    None => close(app),
+  }
+  if let Some(last) = files.last() {
+    let active = last.clone();
+    store.update_session(None, |session| session.active_file = Some(active));
+  }
+  let session = store.session();
+  crate::editor::open_startup_files(
+    app,
+    session.open_files.into_iter().chain(files).collect(),
+    None,
+  );
+  Ok(())
+}
+
+/// Puts away what the workbench shows for the folder being left.
+fn put_away(app: &AppHandle) {
+  app.state::<crate::terminal::TerminalState>().shutdown();
+  crate::windows::close_all(app);
+  if let Some(host) = app.state::<ExtensionsState>().host() {
+    host.put_away();
+  }
+  crate::web_pages::close_all(app);
+  crate::editor::close_all(app);
+}
+
+/// Where `workspace_switch` goes.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SwitchTarget {
+  /// A folder, by path.
+  Folder { path: String },
+  /// A folder the user picks.
+  Pick,
+  /// No folder.
+  None,
+}
+
+/// Switches to another folder (or none), first asking about unsaved
+/// changes. Returns whether it switched: not if the user cancelled, or the
+/// folder is the open one. The workbench then loads again.
+#[tauri::command]
+pub async fn workspace_switch(
+  app: AppHandle,
+  window: Window,
+  target: SwitchTarget,
+  layout: serde_json::Value,
+  files: Option<Vec<String>>,
+) -> Result<bool, CommandError> {
+  if !crate::ui_state::is_small_object(&layout, crate::ui_state::MAX_LAYOUT_BYTES) {
+    return Err(CommandError::new(
+      "invalidLayout",
+      "Layout must be a JSON object of at most 64 KiB.",
+    ));
+  }
+  let folder = match target {
+    SwitchTarget::Folder { path } => Some(paths::normalize(Path::new(&path))),
+    SwitchTarget::Pick => match dialogs::pick_folder(&window).await {
+      Some(path) => Some(paths::normalize(&path)),
+      None => return Ok(false),
+    },
+    SwitchTarget::None => None,
+  };
+  if let Some(folder) = &folder
+    && !folder.is_dir()
+  {
+    return Err(CommandError::new(
+      "notADirectory",
+      format!("{} is not a folder.", folder.display()),
+    ));
+  }
+  if app.state::<WorkspaceState>().root() == folder {
+    return Ok(false);
+  }
+  if !crate::editor::confirm_close_with_unsaved(&window).await {
+    return Ok(false);
+  }
+  let files = files
+    .unwrap_or_default()
+    .iter()
+    .map(|file| paths::normalize(Path::new(file)))
+    .collect();
+  switch(&app, folder, layout, files)?;
+  Ok(true)
+}
+
+/// A folder opened recently.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentFolder {
+  pub path: String,
+  pub name: String,
+}
+
+/// Folders opened recently, most recently first, except the open one and
+/// those that are gone.
+#[tauri::command]
+pub fn workspace_recent(app: AppHandle) -> Vec<RecentFolder> {
+  let open = app.state::<WorkspaceState>().root();
+  app
+    .state::<UiStateStore>()
+    .get()
+    .recent
+    .into_iter()
+    .filter(|folder| Some(folder) != open.as_ref() && folder.is_dir())
+    .map(|folder| RecentFolder {
+      name: folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.display().to_string()),
+      path: folder.display().to_string(),
+    })
+    .collect()
+}
+
+/// Forgets a folder opened recently.
+#[tauri::command]
+pub fn workspace_forget_recent(app: AppHandle, path: String) {
+  app.state::<UiStateStore>().forget_recent(Path::new(&path));
 }
 
 #[derive(Debug, Serialize)]
@@ -464,39 +642,6 @@ impl From<SearchSummary> for SearchEvent {
 #[tauri::command]
 pub fn workspace_get(app: AppHandle) -> Option<WorkspaceInfo> {
   info(&app)
-}
-
-#[tauri::command]
-pub fn workspace_open(app: AppHandle, path: String) -> Result<WorkspaceInfo, CommandError> {
-  open(&app, Path::new(&path))
-}
-
-/// Shows a folder picker and opens the chosen folder. `None` if cancelled.
-#[tauri::command]
-pub async fn workspace_open_dialog(
-  app: AppHandle,
-  window: Window,
-) -> Result<Option<WorkspaceInfo>, CommandError> {
-  match dialogs::pick_folder(&window).await {
-    Some(path) => open(&app, &path).map(Some),
-    None => Ok(None),
-  }
-}
-
-#[tauri::command]
-pub fn workspace_close(app: AppHandle, state: State<'_, WorkspaceState>) {
-  let previous = state.lock().take();
-  if let Some(previous) = previous {
-    previous.cancel.store(true, Ordering::Relaxed);
-    tracing::info!(root = %previous.root.display(), "closed workspace");
-    app.state::<LspState>().restart_all(&app);
-    if let Some(host) = app.state::<ExtensionsState>().host() {
-      host.folder_changed();
-    }
-    let _ = crate::settings::folder_changed(&app, false);
-  }
-  app.state::<UiStateStore>().update(|ui| ui.workspace = None);
-  events::emit(&app, AppEvent::WorkspaceChanged { workspace: None });
 }
 
 /// Lists a directory inside the workspace for the explorer.

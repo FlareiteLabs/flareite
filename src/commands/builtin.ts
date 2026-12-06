@@ -49,7 +49,13 @@ import { changeIndentation, chooseTabSize, detectAgain } from '../editor/indenta
 import { openReplace } from '../state/search'
 import { notify } from '../state/notifications'
 import { resetZoom, zoomIn, zoomOut } from '../state/zoom'
-import { closeFolder, collapseAll, openFolder, workspaceStore } from '../state/workspace'
+import {
+  closeFolder,
+  collapseAll,
+  openFolder,
+  openRecent,
+  workspaceStore,
+} from '../state/workspace'
 import { promptForTrust } from '../state/trust'
 import { isMac } from '../editor/keymap'
 import {
@@ -294,7 +300,14 @@ export const builtinCommands: Command[] = [
     category: 'File',
     title: 'Open Folder…',
     keybinding: 'mod+k mod+o',
-    run: openFolder,
+    run: () => void openFolder(),
+  },
+  {
+    id: 'file.openRecent',
+    category: 'File',
+    title: 'Open Recent…',
+    keybinding: 'mod+r',
+    run: openRecent,
   },
   {
     id: 'file.closeFolder',

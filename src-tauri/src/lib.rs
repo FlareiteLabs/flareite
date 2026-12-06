@@ -103,9 +103,9 @@ pub fn run() {
       app.manage(settings);
       schemas::init(app.handle());
       downloads::init(app.handle());
-      let saved = ui_state::UiStateStore::load(app.path().app_local_data_dir().ok());
-      let previous_files = saved.get().open_files;
-      app.manage(saved);
+      app.manage(ui_state::UiStateStore::load(
+        app.path().app_local_data_dir().ok(),
+      ));
 
       let args: Vec<String> = std::env::args().skip(1).collect();
       let bench = bench::BenchState::from_args(&args, launched_at);
@@ -136,7 +136,10 @@ pub fn run() {
       let (previous_files, named) = if benchmarking {
         (Vec::new(), Vec::new())
       } else {
+        // The folder's session holds its files (or no folder's, if the
+        // folder is gone).
         workspace::restore(app.handle());
+        let previous_files = app.state::<ui_state::UiStateStore>().session().open_files;
         let skip = bench::BenchState::consumed(&args);
         let named: Vec<std::path::PathBuf> = args
           .iter()
@@ -151,7 +154,7 @@ pub fn run() {
         let active = paths::normalize(last);
         app
           .state::<ui_state::UiStateStore>()
-          .update(|state| state.active_file = Some(active));
+          .update_session(None, |session| session.active_file = Some(active));
       }
       editor::open_startup_files(
         app.handle(),
@@ -246,9 +249,9 @@ pub fn run() {
       ui_state::ui_state_get,
       ui_state::ui_state_save,
       workspace::workspace_get,
-      workspace::workspace_open,
-      workspace::workspace_open_dialog,
-      workspace::workspace_close,
+      workspace::workspace_switch,
+      workspace::workspace_recent,
+      workspace::workspace_forget_recent,
       trust::workspace_set_trust,
       workspace::workspace_list_dir,
       workspace::workspace_create,

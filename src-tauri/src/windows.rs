@@ -334,8 +334,8 @@ fn dock_windows(app: &AppHandle) -> Vec<Window> {
 }
 
 /// Closes every other window without asking (the main window closed, or
-/// its page loaded again).
-fn close_all(app: &AppHandle) {
+/// its page loaded again, or it's switching folders).
+pub(crate) fn close_all(app: &AppHandle) {
   for window in dock_windows(app) {
     crate::web_pages::rescue(app, &window);
     if let Err(error) = window.destroy() {

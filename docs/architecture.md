@@ -324,14 +324,25 @@ timestamp granularity and with the same length isn't detected.
   changes, or its file is saved or changed on disk. The settings editor's Workspace tab is
   `settings_schema`/`settings_set` with `scope: "workspace"`
   ([ADR 0041](adr/0041-schemas-and-folder-settings.md)).
-- **`state.json`** in the local data directory holds the open folder, open files, the active file,
-  and the frontend's layout (the dock's tree, expanded folders, the minimap). It's
-  written atomically on every change; the frontend debounces its layout updates by 500 ms. On
-  launch the folder and files are reopened, then any files named on the command line, the last of
-  which becomes active. Unsaved changes are backed up only for crash recovery (see below), not
-  kept across a normal close, so closing still asks about them.
+- **`state.json`** in the local data directory holds the open folder, the folders opened
+  recently, files' folded regions, and what applies whichever folder is open (zoom, the minimap).
+  Each folder has a **session** of its own, `sessions/<hash of its path>.json` (no folder open is
+  `sessions/no-folder.json`): its open files, the active file, and the frontend's layout (the
+  dock's tree, with its documents, terminals, layout tabs, and windows, and the expanded folders)
+  ([ADR 0062](adr/0062-a-layout-for-each-folder.md)). Both are written atomically on every
+  change; the frontend debounces its layout updates by 500 ms. On launch the folder and its
+  session's files are reopened, then any files named on the command line, the last of which
+  becomes active. Unsaved changes are backed up only for crash recovery (see below), not kept
+  across a normal close, so closing still asks about them.
   It also records when Flareite last looked for an update of itself, and why an update failed to
   install, to report once.
+- **Switching folders** (`workspace_switch`): the frontend saves the layout, the backend asks
+  about unsaved changes, switches to the other folder's session (or a new one, which keeps the
+  arrangement of views without tabs), puts the open folder's tabs away (documents closed,
+  terminals ended, extensions' layout tabs, previews, viewers, web pages, and windows dropped
+  without telling extensions they closed), opens the folder and its session's files, and the
+  workbench loads again, restoring the session as at launch. Each switch starts a new generation
+  of the session, and layout saves from an earlier one are dropped.
 - **Updating Flareite.** `src-tauri/src/app_update.rs` finds the newest release past the one the
   build was made from (its tag is compiled in), in the channel `update.channel` chooses, and has
   Tauri's updater fetch its `latest.json` and installer, which must be signed with the key in

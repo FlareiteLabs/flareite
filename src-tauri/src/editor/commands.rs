@@ -345,7 +345,15 @@ pub async fn document_close(window: Window, id: u64) -> Result<bool, CommandErro
       UnsavedChoice::Cancel => return Ok(false),
     }
   }
-  let state = window.state::<EditorState>();
+  close_now(window.app_handle(), id)?;
+  ui_state::record_open_files(window.app_handle());
+  Ok(true)
+}
+
+/// Closes a document without asking about unsaved changes, and forgets
+/// what's kept for it.
+fn close_now(app: &AppHandle, id: DocumentId) -> Result<(), CommandError> {
+  let state = app.state::<EditorState>();
   let mut closed = state.lock().close(id)?;
   // The folds of its first tab are the ones to remember, not a diff's.
   if let Some(first) = closed
@@ -357,21 +365,36 @@ pub async fn document_close(window: Window, id: u64) -> Result<bool, CommandErro
     closed.use_view(first);
   }
   if !state.is_hidden(id) {
-    fold_memory::remember(window.app_handle(), &closed);
+    fold_memory::remember(app, &closed);
   }
   state.set_hidden(id, false);
-  fold_memory::forget(window.app_handle(), id);
-  window.state::<BackupState>().forget(id);
+  fold_memory::forget(app, id);
+  app.state::<BackupState>().forget(id);
   state.counts.forget(id);
   state.syntax.forget(id);
   state.regions.forget(id);
   state.quick.forget(id);
-  window.state::<LspState>().close(&closed);
-  window.state::<ExtensionsState>().closed(id);
-  window.state::<crate::schemas::SchemaState>().closed(id);
+  app.state::<LspState>().close(&closed);
+  app.state::<ExtensionsState>().closed(id);
+  app.state::<crate::schemas::SchemaState>().closed(id);
   tracing::info!(document = %id, "closed document");
-  ui_state::record_open_files(window.app_handle());
-  Ok(true)
+  Ok(())
+}
+
+/// Closes every document, hidden ones too, without asking about unsaved
+/// changes (they were dealt with): the workbench is switching folders.
+pub fn close_all(app: &AppHandle) {
+  let ids: Vec<DocumentId> = app
+    .state::<EditorState>()
+    .lock()
+    .documents()
+    .map(|document| document.id())
+    .collect();
+  for id in ids {
+    if let Err(error) = close_now(app, id) {
+      tracing::warn!(document = %id, message = %error.message, "could not close a document");
+    }
+  }
 }
 
 /// Syncs the document with its language server and builds a view,

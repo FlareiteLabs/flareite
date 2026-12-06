@@ -19,7 +19,7 @@ vi.mock('../ipc/editor', () => ({
 }))
 vi.mock('../ipc/workspace', async importOriginal => ({
   ...(await importOriginal<typeof import('../ipc/workspace')>()),
-  openWorkspace: vi.fn(async (path: string) => ({ root: path, name: path.split('/').pop() })),
+  switchWorkspace: vi.fn(async () => true),
 }))
 vi.mock('../ipc/windows', () => ({
   moveWindow: vi.fn(async () => {}),
@@ -33,12 +33,14 @@ vi.mock('../ipc/extensions', () => ({
 const terminalIpc = await import('../ipc/terminal')
 const editorIpc = await import('../ipc/editor')
 const workspaceIpc = await import('../ipc/workspace')
-const { workspaceStore } = await import('../state/workspace')
+const { setReloadWorkbench } = await import('../state/workspace')
+const reloadWorkbench = vi.fn()
+setReloadWorkbench(reloadWorkbench)
 const { notifications } = await import('../state/notifications')
 const extensionIpc = await import('../ipc/extensions')
 const previews = await import('../state/previews')
 const dock = await import('./dock')
-const { findGroup, groupOf, groups, sidebarGroups } = await import('./model')
+const { allItems, findGroup, groupOf, groups, sidebarGroups } = await import('./model')
 const { documentsStore } = await import('../state/documents')
 const { DEFAULT_LAYOUT, layoutStore } = await import('../state/layout')
 const terminals = await import('../terminal/terminals')
@@ -716,14 +718,41 @@ describe('dock', () => {
     expect(editorIpc.copyView).toHaveBeenCalledWith(2, 0, 1)
   })
 
-  it('opens dropped files where documents open, and the first dropped folder', async () => {
+  it('opens the first dropped folder, with the dropped files in it', async () => {
     documentsStore.set({ documents: [doc(1)], activeId: 1 })
     await dock.openDroppedFiles(['/elsewhere/a.txt'], ['/p/one', '/p/two'], null)
-    expect(groupItems('main')).toEqual(['document:1', 'document:100'])
-    expect(workspaceIpc.openWorkspace).toHaveBeenCalledWith('/p/one')
-    expect(workspaceIpc.openWorkspace).toHaveBeenCalledTimes(1)
-    expect(workspaceStore.get().info?.root).toBe('/p/one')
+    expect(workspaceIpc.switchWorkspace).toHaveBeenCalledTimes(1)
+    expect(workspaceIpc.switchWorkspace).toHaveBeenCalledWith(
+      { kind: 'folder', path: '/p/one' },
+      expect.objectContaining({ expanded: [] }),
+      ['/elsewhere/a.txt'],
+    )
+    expect(reloadWorkbench).toHaveBeenCalledTimes(1)
+    // They open in the other folder's layout, not this one.
+    expect(groupItems('main')).toEqual(['document:1'])
     expect(notifications.get().at(-1)?.message).toContain('one folder at a time')
+  })
+
+  it("opens dropped files here when the folder dropped with them doesn't open", async () => {
+    vi.mocked(workspaceIpc.switchWorkspace).mockResolvedValueOnce(false)
+    documentsStore.set({ documents: [doc(1)], activeId: 1 })
+    await dock.openDroppedFiles(['/elsewhere/a.txt'], ['/p/one'], null)
+    expect(reloadWorkbench).not.toHaveBeenCalled()
+    expect(groupItems('main')).toEqual(['document:1', 'document:100'])
+  })
+
+  it('starts a folder opened for the first time with the views where they are, and no tabs', async () => {
+    documentsStore.set({ documents: [doc(1)], activeId: 1 })
+    dock.showView('search', false)
+    await terminals.newTerminal()
+    const fresh = dock.dockForNewFolder()
+    const items = allItems(fresh)
+    expect(items.length).toBeGreaterThan(0)
+    expect(items.every(item => item.startsWith('view:'))).toBe(true)
+    expect(findGroup(fresh, 'main')!.items).toEqual([])
+    // The explorer shows, in the group the views are in.
+    expect(groupOf(fresh, 'view:explorer')!.active).toBe('view:explorer')
+    expect(groupOf(fresh, 'view:explorer')!.id).toBe(groupOf(layout(), 'view:search')!.id)
   })
 
   it('shows binary files in a tab of their own, which opens them as text in place', async () => {

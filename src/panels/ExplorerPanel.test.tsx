@@ -15,8 +15,8 @@ vi.mock('../ipc/workspace', () => ({
   revealEntry: vi.fn(),
   writeClipboardText: vi.fn(),
   getWorkspace: vi.fn(),
-  openWorkspaceDialog: vi.fn(),
-  closeWorkspace: vi.fn(),
+  switchWorkspace: vi.fn(async () => false),
+  recentFolders: vi.fn(async () => []),
 }))
 vi.mock('../ipc/editor', () => ({ openDocument: vi.fn() }))
 
@@ -127,10 +127,23 @@ describe('ExplorerPanel', () => {
     return screen.getByRole('tree', { name: 'w' })
   }
 
-  it('offers to open a folder when none is open', () => {
+  it('offers to open a folder when none is open, or a recent one', async () => {
+    vi.mocked(ipc.recentFolders).mockResolvedValue([
+      { path: '/projects/one', name: 'one' },
+      { path: '/projects/two', name: 'two' },
+    ])
     render(<ExplorerPanel />)
     act(() => setWorkspace(null))
     expect(screen.getByRole('button', { name: 'Open Folder…' })).toBeInTheDocument()
+    const recent = await screen.findByRole('region', { name: 'Recent' })
+    fireEvent.click(within(recent).getByRole('button', { name: 'two' }))
+    await waitFor(() =>
+      expect(ipc.switchWorkspace).toHaveBeenCalledWith(
+        { kind: 'folder', path: '/projects/two' },
+        expect.any(Object),
+        [],
+      ),
+    )
   })
 
   it('lists the root and marks ignored entries', async () => {

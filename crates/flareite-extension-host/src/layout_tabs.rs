@@ -549,6 +549,28 @@ impl ExtensionHost {
     )));
   }
 
+  /// Puts away every layout tab, preview, and viewer: the workbench is
+  /// switching folders (ADR 0062). Tabs aren't `closed`, so their
+  /// extensions keep what they hold for them; those saved with the folder
+  /// come back `restored` when it opens again. Viewers' unsaved changes,
+  /// which the user chose to save or discard, go.
+  pub fn put_away(&self) {
+    let listed = {
+      let mut state = self.shared.lock();
+      state.layouts.clear();
+      state.active_pane = None;
+      let listed = state
+        .previews
+        .values()
+        .any(|record| record.file.is_none() && record.pane.is_none());
+      state.previews.clear();
+      listed
+    };
+    if listed {
+      self.shared.embedder.notify(Notification::PreviewsChanged);
+    }
+  }
+
   /// The editor pane in use, if it's a layout's (`layouts::active-pane`).
   pub fn set_active_pane(&self, active: Option<(TabId, String)>) {
     self.shared.lock().active_pane = active.map(|(tab, pane)| ActivePane { tab, pane });
