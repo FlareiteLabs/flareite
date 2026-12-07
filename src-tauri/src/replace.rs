@@ -64,24 +64,26 @@ pub async fn workspace_replace(
   let searcher = SearchQuery::from(query)
     .compile()
     .map_err(|error| CommandError::new("invalidSearch", error.to_string()))?;
-  let root = app
-    .state::<WorkspaceState>()
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
+  let roots = app.state::<WorkspaceState>().roots();
+  if roots.is_empty() {
+    return Err(CommandError::new("noWorkspace", "No folder is open."));
+  }
   if files.len() > MAX_FILES {
     return Err(CommandError::new(
       "tooManyFiles",
       format!("At most {MAX_FILES} files can be changed at once."),
     ));
   }
-  tauri::async_runtime::spawn_blocking(move || replace(&app, &root, &searcher, &replacement, files))
-    .await
-    .map_err(CommandError::internal)
+  tauri::async_runtime::spawn_blocking(move || {
+    replace(&app, &roots, &searcher, &replacement, files)
+  })
+  .await
+  .map_err(CommandError::internal)
 }
 
 fn replace(
   app: &AppHandle,
-  root: &Path,
+  roots: &[PathBuf],
   searcher: &Searcher,
   replacement: &str,
   files: Vec<ReplaceFileDto>,
@@ -94,7 +96,7 @@ fn replace(
     let mut edited = false;
     for file in files {
       let path = PathBuf::from(&file.path);
-      if !path.starts_with(root) {
+      if !roots.iter().any(|root| path.starts_with(root)) {
         summary
           .failures
           .push(format!("{} isn't in the open folder", file.path));

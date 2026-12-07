@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 
 vi.mock('../ipc/workspace', () => ({ listDirectory: vi.fn() }))
 
@@ -27,7 +28,7 @@ describe('revealPath', () => {
     layoutStore.set({ ...DEFAULT_LAYOUT, expanded: ['/w/docs'] })
     vi.mocked(ipc.listDirectory).mockResolvedValue([])
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map([['/w/src', []]]),
       indexing: false,
     })

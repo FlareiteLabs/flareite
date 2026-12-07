@@ -19,6 +19,8 @@ import {
   copyDropped,
   copyEntries,
   deleteEntries,
+  workspaceFolderOf,
+  isRoot,
   isWithin,
   moveEntries,
   parentOf,
@@ -78,8 +80,11 @@ export function beginCreate(directory: boolean, target?: string): void {
   if (!parent) {
     return
   }
-  const root = workspaceStore.get().info?.root
-  if (parent !== root && !layoutStore.get().expanded.includes(parent)) {
+  if (isRoot(parent)) {
+    if (layoutStore.get().collapsedRoots.includes(parent)) {
+      toggleFolder(parent)
+    }
+  } else if (!layoutStore.get().expanded.includes(parent)) {
     toggleFolder(parent)
   }
   explorerStore.update(state => ({ ...state, renaming: null, creating: { parent, directory } }))
@@ -94,6 +99,9 @@ function folderFor(path: string | null | undefined): string | null {
   const { info, listings } = workspaceStore.get()
   if (!info) {
     return null
+  }
+  if (path && isRoot(path, info)) {
+    return path
   }
   const found = path ? findEntry(path, listings) : null
   if (!found) {
@@ -229,9 +237,9 @@ export function canMoveInto(paths: readonly string[], folder: string): boolean {
   )
 }
 
-/** Copies a file's or folder's path, or its path relative to the open folder. */
+/** Copies a file's or folder's path, or its path relative to the open folder holding it. */
 export async function copyPath(path: string, relative: boolean): Promise<void> {
-  const root = workspaceStore.get().info?.root
+  const root = workspaceFolderOf(path)?.root
   const separator = pathSeparator(path)
   const text =
     relative && root && path.startsWith(root + separator) ? path.slice(root.length + 1) : path

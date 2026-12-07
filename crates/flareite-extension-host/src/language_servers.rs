@@ -63,7 +63,7 @@ fn parse_settings(settings: &str) -> Result<serde_json::Value, ApiError> {
 /// paths to folders inside the open folder, `root`. Returns them resolved
 /// as the root is (links followed, without Windows' `\\?\` prefix), each
 /// once.
-fn check_folders(root: &Path, folders: &[String]) -> Result<Vec<PathBuf>, ApiError> {
+fn check_folders(roots: &[PathBuf], folders: &[String]) -> Result<Vec<PathBuf>, ApiError> {
   if folders.len() > MAX_FOLDERS {
     return Err(ApiError::TooLarge(format!(
       "a language server gets at most {MAX_FOLDERS} folders"
@@ -83,9 +83,9 @@ fn check_folders(root: &Path, folders: &[String]) -> Result<Vec<PathBuf>, ApiErr
       )));
     }
     let path = flareite_workspace::normalize_path(given);
-    if !path.starts_with(root) {
+    if !roots.iter().any(|root| path.starts_with(root)) {
       return Err(ApiError::InvalidArgument(format!(
-        "{folder:?} isn't inside the open folder"
+        "{folder:?} isn't inside an open folder"
       )));
     }
     if !resolved.contains(&path) {
@@ -150,10 +150,16 @@ impl Host for StoreState {
     let folders = if folders.is_empty() {
       Vec::new()
     } else {
-      let Some(open) = shared.embedder.open_folder() else {
+      let roots: Vec<PathBuf> = shared
+        .embedder
+        .open_folders()
+        .into_iter()
+        .map(|folder| folder.root)
+        .collect();
+      if roots.is_empty() {
         return Err(ApiError::InvalidArgument("no folder is open".into()));
-      };
-      check_folders(&open.root, &folders)?
+      }
+      check_folders(&roots, &folders)?
     };
     shared.change_server(self.api.extension_id(), &server, |changes| {
       changes.folders = (!folders.is_empty()).then_some(folders);
@@ -212,7 +218,7 @@ mod tests {
     let text = |path: &Path| path.display().to_string();
 
     assert_eq!(
-      check_folders(&root, &[text(&kernel), text(&kernel)]).ok(),
+      check_folders(std::slice::from_ref(&root), &[text(&kernel), text(&kernel)]).ok(),
       Some(vec![kernel.clone()])
     );
     let outside = tempfile::tempdir().expect("temp dir");
@@ -225,14 +231,17 @@ mod tests {
     ] {
       assert!(
         matches!(
-          check_folders(&root, std::slice::from_ref(&bad)),
+          check_folders(std::slice::from_ref(&root), std::slice::from_ref(&bad)),
           Err(ApiError::InvalidArgument(_))
         ),
         "{bad}"
       );
     }
     assert!(matches!(
-      check_folders(&root, &vec![text(&kernel); MAX_FOLDERS + 1]),
+      check_folders(
+        std::slice::from_ref(&root),
+        &vec![text(&kernel); MAX_FOLDERS + 1]
+      ),
       Err(ApiError::TooLarge(_))
     ));
   }

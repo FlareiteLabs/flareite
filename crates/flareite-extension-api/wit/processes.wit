@@ -1,13 +1,15 @@
-package flareite:extension@2.5.0;
+package flareite:extension@2.6.0;
 
 /// Programs the manifest declares in `[[programs]]`, which run on the
-/// user's computer as the user. Needs the `processes` permission, and a
-/// trusted folder (or none).
+/// user's computer as the user. Needs the `processes` permission, and that
+/// the open folder it runs in is trusted (2.6: the one holding its cwd; with
+/// a cwd outside them, every open folder; with none open, nothing).
 interface processes {
   variant process-error {
     /// The `processes` permission isn't granted.
     permission-denied,
-    /// The open folder isn't trusted (see `workspace::folder`).
+    /// The open folder it would run in isn't trusted (see
+    /// `workspace::folders`).
     untrusted,
     /// The manifest declares no program with this name.
     unknown-program(string),
@@ -24,8 +26,8 @@ interface processes {
   }
 
   record process-options {
-    /// The folder it runs in, absolute; the open folder by default (which
-    /// must then be open).
+    /// The folder it runs in, absolute; the open folder (a workspace's
+    /// first) by default, which must then be open.
     cwd: option<string>,
     /// Variables added to Flareite's environment, or replacing its values.
     env: list<tuple<string, string>>,

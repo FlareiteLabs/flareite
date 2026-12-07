@@ -97,9 +97,20 @@ pub trait Embedder: Send + Sync + 'static {
   fn language_of(&self, path: &Path) -> Option<String>;
   /// Receives notifications. Must not block or call back into the host.
   fn notify(&self, notification: Notification);
-  /// The folder open in the editor, for the `files` interface.
+  /// The folder open in the editor (a workspace's first), for the `files`
+  /// interface.
   fn open_folder(&self) -> Option<OpenFolder> {
     None
+  }
+  /// Every folder open in the editor, in order (ADR 0063): a workspace's,
+  /// or the one open on its own.
+  fn open_folders(&self) -> Vec<OpenFolder> {
+    self.open_folder().into_iter().collect()
+  }
+  /// What the `workspace` storage scope is kept for: the folder open on its
+  /// own, or a workspace's file (or another path naming it).
+  fn workspace_key(&self) -> Option<PathBuf> {
+    self.open_folder().map(|folder| folder.root)
   }
   /// The executable programs run to ask the user for a password (the
   /// editor's own, which calls [`askpass::client_main`] first thing), for
@@ -227,6 +238,8 @@ pub struct TerminalRequest {
 pub struct OpenFolder {
   /// As [`flareite_workspace::normalize_path`] gives it.
   pub root: PathBuf,
+  /// What the explorer calls it.
+  pub name: String,
   /// The user's `files.exclude` setting.
   pub exclude: flareite_workspace::ExcludeFilter,
   /// Whether the user trusts it: programs run only in trusted folders.

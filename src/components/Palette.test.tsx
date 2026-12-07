@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 import { registerCommands } from '../commands/registry'
 import { activeEditor, type EditorController } from '../editor/activeEditor'
 import * as lsp from '../ipc/lsp'
@@ -235,7 +236,7 @@ describe('Palette', () => {
       end: { line: 4, column: 12 },
     })
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map(),
       indexing: false,
     })
@@ -287,7 +288,7 @@ describe('Palette', () => {
       folderNamesExpanded: new Map<string, string>(),
     }
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map(),
       indexing: false,
     })

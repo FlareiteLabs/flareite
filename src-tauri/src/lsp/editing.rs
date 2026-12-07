@@ -61,6 +61,8 @@ struct Prepared {
   insert_spaces: bool,
   /// The document's language, for extensions' providers.
   language: Option<String>,
+  /// Its file, whose folder's settings apply.
+  path: Option<std::path::PathBuf>,
 }
 
 fn prepare(app: &AppHandle, id: DocumentId) -> Result<Prepared, CommandError> {
@@ -75,6 +77,7 @@ fn prepare(app: &AppHandle, id: DocumentId) -> Result<Prepared, CommandError> {
     tab_size: u32::try_from(document.tab_size()).unwrap_or(4),
     insert_spaces: document.indent_unit() != "\t",
     language: language_of(app, document),
+    path: document.path().map(std::path::Path::to_path_buf),
   })
 }
 
@@ -206,7 +209,9 @@ fn formatters_of(app: &AppHandle, prepared: &Prepared, range: bool) -> Formatter
     );
   }
   let chosen = prepared.language.as_ref().and_then(|language| {
-    let settings = app.state::<crate::settings::SettingsState>().get();
+    let settings = app
+      .state::<crate::settings::SettingsState>()
+      .get_for(prepared.path.as_deref());
     let named = settings.editor.formatters.get(language)?;
     formatters
       .iter()

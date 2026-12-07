@@ -3004,11 +3004,7 @@ impl ExtensionHost {
       .ok_or("the webview isn't open")?;
     let scope = match scope {
       "global" => Some(Scope::Global),
-      "workspace" => self
-        .shared
-        .embedder
-        .open_folder()
-        .map(|folder| Scope::Workspace(folder.root)),
+      "workspace" => self.shared.embedder.workspace_key().map(Scope::Workspace),
       other => return Err(format!("no storage scope {other:?}")),
     };
     Ok((extension, scope))
@@ -3633,12 +3629,14 @@ impl ExtensionHost {
 
   /// Starts idle extensions with `on-folder-contains` events (1.17) whose
   /// patterns match: one of `changed` (paths that changed on disk), or,
-  /// without them, a file or folder in the open folder. The folder is
-  /// searched without the host locked.
+  /// without them, a file or folder in an open folder (any of a
+  /// workspace's, ADR 0063). The folders are searched without the host
+  /// locked.
   fn start_for_folder(&self, changed: Option<&[PathBuf]>) {
-    let Some(folder) = self.shared.embedder.open_folder() else {
+    let folders = self.shared.embedder.open_folders();
+    if folders.is_empty() {
       return;
-    };
+    }
     let waiting: Vec<(String, Vec<String>)> = {
       let state = self.shared.lock();
       if state.shutting_down {
@@ -3670,7 +3668,7 @@ impl ExtensionHost {
         else {
           return false;
         };
-        match changed {
+        folders.iter().any(|folder| match changed {
           Some(changed) => changed.iter().any(|path| {
             path.exists()
               && path
@@ -3678,7 +3676,7 @@ impl ExtensionHost {
                 .is_ok_and(|relative| patterns.matches(relative))
           }),
           None => patterns.found_in(&folder.root, &folder.exclude),
-        }
+        })
       })
       .map(|(id, _)| id)
       .collect();

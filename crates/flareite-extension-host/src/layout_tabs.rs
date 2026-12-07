@@ -403,9 +403,13 @@ impl Shared {
   /// The file page a webview shows, if it's one: the folder it's served
   /// from and the file's path in it, or why it can't be shown.
   pub(super) fn file_page_site(&self, file: &Path) -> Result<(PathBuf, String), String> {
+    // The open folder holding it (any of a workspace's, ADR 0063).
     let folder = self
       .embedder
-      .open_folder()
+      .open_folders()
+      .into_iter()
+      .filter(|folder| file.starts_with(&folder.root))
+      .max_by_key(|folder| folder.root.as_os_str().len())
       .ok_or("Open the folder the file is in to preview it.")?;
     if !folder.trusted {
       return Err("Pages of files are shown only in a trusted folder.".into());

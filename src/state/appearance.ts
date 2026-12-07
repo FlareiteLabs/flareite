@@ -4,13 +4,20 @@
  * terminal options, and keybinding overrides. The editor's line height derives from the
  * font size.
  */
+import { useSyncExternalStore } from 'react'
 import { linkSettings } from './links'
 import { setKeybindingOverrides } from '../commands/registry'
-import type { FrontendSettings, Theme, WrappingIndent } from '../ipc/workspace'
+import type {
+  FolderEditorSettings,
+  FrontendSettings,
+  Theme,
+  WrappingIndent,
+} from '../ipc/workspace'
 import { applyTheme, followSystemTheme, type ThemeKind } from '../themes/theme'
 import { extensionsStore, usableExtensions } from './extensions'
 import { setActiveIconTheme } from './iconTheme'
-import { createStore } from './store'
+import { documentsStore } from './documents'
+import { createStore, useStore } from './store'
 
 export interface Appearance {
   theme: Theme
@@ -34,6 +41,8 @@ export interface Appearance {
   lineNumbers: FrontendSettings['lineNumbers']
   autoSave: FrontendSettings['autoSave']
   autoSaveDelay: number
+  /** How files in workspace folders with settings of their own show (ADR 0063). */
+  folders: readonly FolderEditorSettings[]
 }
 
 const lineHeightFor = (fontSize: number) => Math.round(fontSize * 1.45)
@@ -57,7 +66,52 @@ export const appearance = createStore<Appearance>({
   lineNumbers: 'on',
   autoSave: 'off',
   autoSaveDelay: 1000,
+  folders: [],
 })
+
+/** Each appearance's, per folder (`''` for none), so the same object comes back. */
+const forFolder = new WeakMap<Appearance, Map<string, Appearance>>()
+
+/**
+ * How the file at `path` shows: `base`, with the settings of the workspace
+ * folder holding it laid over (ADR 0063). The same `base` and folder give
+ * the same object.
+ */
+export function appearanceFor(base: Appearance, path: string | null): Appearance {
+  let folder: FolderEditorSettings | null = null
+  for (const candidate of path === null ? [] : base.folders) {
+    const separator = candidate.root.includes('\\') ? '\\' : '/'
+    const inside = path === candidate.root || path!.startsWith(candidate.root + separator)
+    if (inside && (!folder || candidate.root.length > folder.root.length)) {
+      folder = candidate
+    }
+  }
+  if (!folder) {
+    return base
+  }
+  let cached = forFolder.get(base)
+  if (!cached) {
+    cached = new Map()
+    forFolder.set(base, cached)
+  }
+  let merged = cached.get(folder.root)
+  if (!merged) {
+    const { root: _root, ...settings } = folder
+    merged = { ...base, ...settings }
+    cached.set(folder.root, merged)
+  }
+  return merged
+}
+
+/** How the document `documentId`'s file shows (`appearanceFor`), following changes. */
+export function useDocumentAppearance(documentId: number): Appearance {
+  const base = useStore(appearance)
+  const path = useSyncExternalStore(
+    documentsStore.subscribe,
+    () => documentsStore.get().documents.find(document => document.id === documentId)?.path ?? null,
+  )
+  return appearanceFor(base, path)
+}
 
 let stopFollowingSystem: (() => void) | null = null
 let current: FrontendSettings | null = null
@@ -110,6 +164,7 @@ export function applySettings(settings: FrontendSettings): void {
     lineNumbers: settings.lineNumbers,
     autoSave: settings.autoSave,
     autoSaveDelay: settings.autoSaveDelay,
+    folders: settings.folders ?? [],
   })
   applyColors(settings)
   setActiveIconTheme(settings.iconTheme)

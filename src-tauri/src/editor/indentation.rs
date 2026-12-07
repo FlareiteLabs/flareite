@@ -77,9 +77,9 @@ pub(crate) fn on_open(
     tab_size = size;
     source = IndentSource::EditorConfig;
   }
-  if source != IndentSource::Settings {
-    document.set_indentation_from(tab_size, insert_spaces, source);
-  }
+  // Settings too: a workspace folder's may differ from the editor's own
+  // (ADR 0063).
+  document.set_indentation_from(tab_size, insert_spaces, source);
 }
 
 /// Indents open documents as their languages say (`indentation = "tabs"`)
@@ -109,6 +109,37 @@ pub(crate) fn apply_language_indentation(app: &tauri::AppHandle) {
     {
       document.set_indentation_from(style.tab_size, spaces, IndentSource::Language);
     }
+  }
+}
+
+/// Indents documents in workspace folders with settings of their own as
+/// those say (ADR 0063), after settings change: those indented by the
+/// settings, not detected, chosen, or by an `.editorconfig`.
+pub(crate) fn apply_folder_settings(app: &tauri::AppHandle) {
+  use tauri::Manager;
+  let layers = app.state::<SettingsState>().folders();
+  if layers.iter().all(|layer| layer.settings.is_none()) {
+    return;
+  }
+  let settings = app.state::<SettingsState>();
+  let state = app.state::<super::EditorState>();
+  let mut editor = state.lock();
+  for id in editor.document_ids() {
+    let Ok(document) = editor.document_mut(id) else {
+      continue;
+    };
+    if document.indent_style().source != IndentSource::Settings {
+      continue;
+    }
+    let Some(path) = document.path().map(std::path::Path::to_path_buf) else {
+      continue;
+    };
+    let editor_settings = settings.get_for(Some(&path)).editor;
+    document.set_indentation_from(
+      editor_settings.tab_size,
+      editor_settings.insert_spaces,
+      IndentSource::Settings,
+    );
   }
 }
 
@@ -196,10 +227,10 @@ pub fn document_detect_indentation(
   app: AppHandle,
   id: u64,
 ) -> Result<IndentationDto, CommandError> {
-  let settings = app.state::<SettingsState>().get().editor.clone();
   let state = app.state::<EditorState>();
   let mut editor = state.lock();
   let document = editor.document_mut(DocumentId::from_raw(id))?;
+  let settings = app.state::<SettingsState>().get_for(document.path()).editor;
   match document.detect_indentation() {
     Some(detected) => document.set_indentation_from(
       detected.tab_size.unwrap_or(settings.tab_size),
@@ -271,6 +302,22 @@ mod tests {
     on_open(document, &EditorConfig::default(), &settings, None);
     assert_eq!(document.indent_style().source, IndentSource::Settings);
     assert!(document.indent_style().insert_spaces);
+  }
+
+  #[test]
+  fn settings_other_than_the_editors_own_apply() {
+    // A workspace folder's settings (ADR 0063), not the editor's default.
+    let mut editor = Editor::new(CoreConfig::default());
+    let settings = EditorSettings {
+      tab_size: 8,
+      detect_indentation: false,
+      ..EditorSettings::default()
+    };
+    let id = document_with(&mut editor, "a\nb\n");
+    let document = editor.document_mut(id).expect("open");
+    on_open(document, &EditorConfig::default(), &settings, None);
+    assert_eq!(document.indent_style().tab_size, 8);
+    assert_eq!(document.indent_style().source, IndentSource::Settings);
   }
 
   #[test]

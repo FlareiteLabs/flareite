@@ -1,5 +1,6 @@
 import { ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
+import type { FolderInfo } from '../ipc/workspace'
 import { useStore } from '../state/store'
 import { closeTrustPrompt, decideTrust, trustPrompt } from '../state/trust'
 import { parentOf, workspaceStore } from '../state/workspace'
@@ -7,8 +8,9 @@ import { ModalDialog } from './ModalDialog'
 import './TrustDialog.css'
 
 /**
- * Asks whether the user trusts the open folder's files. Closing it without
- * answering leaves the folder restricted, and it asks again next session.
+ * Asks whether the user trusts the open folders' files: those not trusted
+ * yet, or (when all are) every one. Closing it without answering leaves the
+ * folders restricted, and it asks again next session.
  */
 export function TrustDialog() {
   const prompt = useStore(trustPrompt)
@@ -16,25 +18,33 @@ export function TrustDialog() {
   if (!prompt || !info) {
     return null
   }
+  const untrusted = info.folders.filter(folder => folder.trust !== 'trusted')
+  const folders = untrusted.length > 0 ? untrusted : info.folders
   return (
     <Dialog
-      key={info.root}
-      root={info.root}
-      trusted={info.trust === 'trusted'}
+      key={folders.map(folder => folder.root).join('\n')}
+      folders={folders}
+      trusted={untrusted.length === 0}
       requestedBy={prompt.requestedBy}
     />
   )
 }
 
 interface DialogProps {
-  root: string
+  /** The folders asked about. */
+  folders: readonly FolderInfo[]
+  /** Whether they're all trusted already. */
   trusted: boolean
   requestedBy: string | null
 }
 
-function Dialog({ root, trusted, requestedBy }: DialogProps) {
+function Dialog({ folders, trusted, requestedBy }: DialogProps) {
   const [parent, setParent] = useState(false)
-  const parentFolder = parentOf(root)
+  const several = folders.length > 1
+  const only = folders[0]!
+  const parentFolder = parentOf(only.root)
+  const roots = folders.map(folder => folder.root)
+  const these = several ? 'these folders' : 'this folder'
   const button = (label: string, run: () => void, primary = false) => (
     <button
       type="button"
@@ -49,8 +59,8 @@ function Dialog({ root, trusted, requestedBy }: DialogProps) {
     <ModalDialog
       title={
         trusted
-          ? 'You trust the files in this folder'
-          : 'Do you trust the authors of the files in this folder?'
+          ? `You trust the files in ${these}`
+          : `Do you trust the authors of the files in ${these}?`
       }
       icon={
         trusted ? (
@@ -62,7 +72,8 @@ function Dialog({ root, trusted, requestedBy }: DialogProps) {
       onClose={closeTrustPrompt}
       extra={
         !trusted &&
-        parentFolder !== root && (
+        !several &&
+        parentFolder !== only.root && (
           <label className="trust-dialog__parent">
             <input
               type="checkbox"
@@ -76,33 +87,39 @@ function Dialog({ root, trusted, requestedBy }: DialogProps) {
       buttons={
         trusted ? (
           <>
-            {button('Don’t Trust', () => void decideTrust(false))}
+            {button('Don’t Trust', () => void decideTrust(false, false, roots))}
             {button('Close', closeTrustPrompt, true)}
           </>
         ) : (
           <>
-            {button('Don’t Trust', () => void decideTrust(false))}
+            {button('Don’t Trust', () => void decideTrust(false, false, roots))}
             {button(
-              parent ? 'Trust Folders' : 'Trust Folder',
-              () => void decideTrust(true, parent),
+              parent || several ? 'Trust Folders' : 'Trust Folder',
+              () => void decideTrust(true, parent, roots),
               true,
             )}
           </>
         )
       }
     >
-      <p className="trust-dialog__folder">{root}</p>
+      {folders.map(folder => (
+        <p key={folder.root} className="trust-dialog__folder">
+          {folder.root}
+        </p>
+      ))}
       {requestedBy && !trusted && (
         <p>
-          <strong>{requestedBy}</strong> needs the folder to be trusted to work.
+          <strong>{requestedBy}</strong> needs {several ? 'the folders' : 'the folder'} to be
+          trusted to work.
         </p>
       )}
       <p>
-        Language servers, and programs extensions run (such as Git), can run code from the folder:
-        build scripts, hooks, and the commands its settings name.{' '}
+        Language servers, and programs extensions run (such as Git), can run code from{' '}
+        {several ? 'a folder' : 'the folder'}: build scripts, hooks, and the commands its settings
+        name.{' '}
         {trusted
-          ? 'They run, as you trust it.'
-          : 'Until you trust it, Flareite doesn’t run them here. Editing and everything else work.'}
+          ? `They run, as you trust ${several ? 'them' : 'it'}.`
+          : `Until you trust ${several ? 'one' : 'it'}, Flareite doesn’t run them there. Editing and everything else work.`}
       </p>
       {!trusted && <p>Trust only folders you got from people you trust.</p>}
     </ModalDialog>

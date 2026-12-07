@@ -22,7 +22,7 @@ import { findFiles, type FileResult } from '../ipc/workspace'
 import { openPath } from '../state/documents'
 import { iconThemeStore } from '../state/iconTheme'
 import { useStore } from '../state/store'
-import { workspaceStore } from '../state/workspace'
+import { workspaceFolderOf, workspaceStore } from '../state/workspace'
 import { themeKind } from '../themes/theme'
 import { entryIcon, type EntryIcon } from './fileIcons'
 import { activeElement, isHTMLElement } from '../app/windows'
@@ -318,7 +318,7 @@ function usePaletteItems(
     }
     if (mode === '#') {
       return {
-        items: workspaceSymbolItems(found.symbols, value.slice(1), info?.root ?? null),
+        items: workspaceSymbolItems(found.symbols, value.slice(1)),
         empty: found.searching ? null : 'No matching workspace symbols',
       }
     }
@@ -508,11 +508,7 @@ function useWorkspaceSymbols(query: string | null): {
  * query's first word; they're filtered by it (or by the whole query) and
  * by the rest against "container • path", best match first.
  */
-function workspaceSymbolItems(
-  symbols: readonly WorkspaceSymbol[],
-  filter: string,
-  root: string | null,
-): Item[] {
+function workspaceSymbolItems(symbols: readonly WorkspaceSymbol[], filter: string): Item[] {
   const query = splitQuery(filter)
   const whole = filter.trim()
   const matched: {
@@ -522,7 +518,10 @@ function workspaceSymbolItems(
     container?: FuzzyMatch
   }[] = []
   for (const symbol of symbols) {
-    const { name: file, folder } = describePath(symbol.location.path, root)
+    const { name: file, folder } = describePath(
+      symbol.location.path,
+      workspaceFolderOf(symbol.location.path)?.root ?? null,
+    )
     const path = folder ? `${folder}/${file}` : file
     const where = symbol.container ? `${symbol.container} • ${path}` : path
     // A name can match the whole query ("change log"), and then it's all used.

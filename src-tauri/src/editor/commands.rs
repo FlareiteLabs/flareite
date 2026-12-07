@@ -282,9 +282,17 @@ const FORMAT_ON_SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// to. A formatter that fails or is slow doesn't stop the save.
 async fn format_on_save(window: &Window, id: DocumentId) {
   let app = window.app_handle();
+  let path = {
+    let state = app.state::<EditorState>();
+    let editor = state.lock();
+    editor
+      .document(id)
+      .ok()
+      .and_then(|document| document.path().map(Path::to_path_buf))
+  };
   if !app
     .state::<settings::SettingsState>()
-    .get()
+    .get_for(path.as_deref())
     .editor
     .format_on_save
   {
@@ -939,7 +947,7 @@ async fn open_path(
   let encoding = loaded.encoding;
   let id = editor.open(path.clone(), loaded);
   state.set_hidden(id, hidden);
-  let settings = app.state::<settings::SettingsState>().get();
+  let settings = app.state::<settings::SettingsState>().get_for(Some(&path));
   let language_spaces = app
     .state::<crate::languages::LanguagesState>()
     .insert_spaces_for(editor.document(id)?);

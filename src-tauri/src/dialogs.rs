@@ -37,6 +37,56 @@ pub async fn pick_folder(window: &Window) -> Option<PathBuf> {
     .and_then(|path| path.into_path().ok())
 }
 
+/// Asks for folders to add to the workspace.
+pub async fn pick_folders(window: &Window) -> Vec<PathBuf> {
+  let dialog = window
+    .dialog()
+    .file()
+    .set_parent(&parent(window))
+    .set_title("Add Folders to Workspace");
+  run_blocking(move || dialog.blocking_pick_folders())
+    .await
+    .flatten()
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|path| path.into_path().ok())
+    .collect()
+}
+
+/// Asks for a workspace file to open.
+pub async fn pick_workspace_file(window: &Window) -> Option<PathBuf> {
+  let dialog = window
+    .dialog()
+    .file()
+    .set_parent(&parent(window))
+    .set_title("Open Workspace from File")
+    .add_filter("Flareite workspaces", &[crate::workspace_file::EXTENSION]);
+  run_blocking(move || dialog.blocking_pick_file())
+    .await
+    .flatten()
+    .and_then(|path| path.into_path().ok())
+}
+
+/// Asks where to save a workspace, suggesting `suggested`.
+pub async fn pick_workspace_save_path(window: &Window, suggested: &Path) -> Option<PathBuf> {
+  let mut dialog = window
+    .dialog()
+    .file()
+    .set_parent(&parent(window))
+    .set_title("Save Workspace As")
+    .add_filter("Flareite workspaces", &[crate::workspace_file::EXTENSION]);
+  if let Some(directory) = suggested.parent().filter(|dir| dir.is_dir()) {
+    dialog = dialog.set_directory(directory);
+  }
+  if let Some(name) = suggested.file_name() {
+    dialog = dialog.set_file_name(name.to_string_lossy());
+  }
+  run_blocking(move || dialog.blocking_save_file())
+    .await
+    .flatten()
+    .and_then(|path| path.into_path().ok())
+}
+
 /// Asks for a folder without opening it (an extension's prompt, say), with
 /// `title` as the dialog's. `None` if cancelled.
 #[tauri::command]

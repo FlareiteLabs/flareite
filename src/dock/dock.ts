@@ -1653,7 +1653,7 @@ function placeDocument(id: number, target: DropTarget): ItemId {
 
 /**
  * Opens files and folders dropped from another program: the first folder
- * as the open folder, with the files open in it; else (no folder, or it's
+ * (or a workspace file) as what's open, with the files open in it; else (no folder, or it's
  * the open one, or the user cancelled) the files at `target` (the first
  * there, the rest after it), or where documents open for `null`.
  */
@@ -1663,11 +1663,19 @@ export async function openDroppedFiles(
   target: DropTarget | null,
 ): Promise<void> {
   const [folder, ...others] = folders
-  if (folder) {
+  // A workspace file dropped opens as one (ADR 0063), as a folder does.
+  const workspaceFile = folder ? undefined : files.find(isWorkspaceFile)
+  const opening = folder ?? workspaceFile
+  if (opening) {
     if (others.length > 0) {
-      notify('info', `Flareite opens one folder at a time, so it opened ${baseName(folder)}.`)
+      notify('info', `Flareite opens one folder at a time, so it opened ${baseName(opening)}.`)
     }
-    if (await openFolder(folder, files)) {
+    if (
+      await openFolder(
+        opening,
+        files.filter(file => file !== workspaceFile),
+      )
+    ) {
       return
     }
   }
@@ -1685,6 +1693,8 @@ export async function openDroppedFiles(
     showItem(last)
   }
 }
+
+const isWorkspaceFile = (path: string) => path.toLowerCase().endsWith('.flareite-workspace')
 
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 

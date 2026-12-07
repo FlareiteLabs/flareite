@@ -5,6 +5,21 @@ Minor versions add to a major one; components built against an older minor versi
 major version is a new `api_version`, and Flareite loads one. See `docs/extensions.md`
 (Versioning).
 
+## 2.6.0
+
+[ADR 0063](../../docs/adr/0063-workspaces-of-several-folders.md). Adds only: extensions built
+against 2.0 through 2.5 load unchanged, and see a workspace's first folder as the open folder.
+
+- **Workspaces of several folders:** `workspace::folders()` returns every open folder, with its
+  name and whether the user trusts it (`workspace-folder`). `folder-changed` also comes when a
+  folder is added to the workspace or taken out of it.
+- What took "the open folder" now takes any of them: `files` paths, `watch`, `open-externally`,
+  `language-servers::set-folders`, and file pages in layouts. A program runs if the folder
+  holding its cwd is trusted (with a cwd outside them, if they all are); without a cwd, it runs
+  in the first.
+- The `workspace` storage scope is the workspace's (its file's), or the folder's open on its own,
+  as before.
+
 ## 2.5.0
 
 [ADR 0061](../../docs/adr/0061-chosen-formatters-and-answers-from-running-programs.md). Adds only:

@@ -99,6 +99,10 @@ impl Embedder for Fake {
       .unwrap_or_else(PoisonError::into_inner)
       .clone()?;
     Some(OpenFolder {
+      name: root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default(),
       root,
       exclude: flareite_workspace::ExcludeFilter::new(&[".git", "excluded"]).expect("valid"),
       trusted: !*self

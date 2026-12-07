@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 import type { ExtensionStatus } from '../ipc/extensions'
 import type { FileProblem, FileProblems } from '../ipc/problems'
 
@@ -74,7 +75,7 @@ describe('ProblemsPanel', () => {
     outputChannel.set('flareite')
     workspaceStore.update(state => ({
       ...state,
-      info: { root: 'C:\\work', name: 'work', trust: 'trusted' },
+      info: folderInfo('C:\\work'),
     }))
   })
 

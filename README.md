@@ -465,6 +465,15 @@ extension colors changed files and shows a letter (**M** modified, **U** untrack
 It follows the file you're editing: switching tabs, going to a
 definition, or opening a search result expands the file's folders and selects it.
 
+Each folder keeps its own layout: opening another folder (or **File: Open Recent…**, `Ctrl+R`)
+saves the tabs, terminals, and chats of the one you leave, asking about unsaved changes first,
+and brings back the other's. To work on several folders together, run **Workspaces: Add Folder
+to Workspace…** (or use the Explorer's menu): the explorer shows each folder as a row of its own,
+and Go to File and search cover them all. **Workspaces: Save Workspace As…** saves the
+workspace to a `.flareite-workspace` file you can open again (**File: Open Workspace from
+File…**) or commit with the project; its `[settings]` apply to every folder, and each folder's own
+`.flareite/settings.toml` sets its files' `[editor]` settings.
+
 **Workspace Trust.** Programs that work on a folder can run code from it: a language server
 builds the project, and Git runs hooks. So the first time you open a folder, Flareite asks
 whether you trust its files (you can trust every folder in its parent instead). Until you do, it

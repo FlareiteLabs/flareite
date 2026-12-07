@@ -15,11 +15,37 @@ import type { WindowBounds } from './windows'
  */
 export type Trust = 'trusted' | 'untrusted' | 'unknown'
 
+/** What's open: a folder, or a workspace of folders (ADR 0063). */
 export interface WorkspaceInfo {
+  /** The first folder. */
   root: string
+  /** The folder's name, or the workspace's. */
+  name: string
+  /** Whether the user trusts every folder (`unknown` while any is undecided). */
+  trust: Trust
+  /** Every folder, the first one too, in order. */
+  folders: FolderInfo[]
+  /** Whether it's a workspace rather than a folder open on its own. */
+  workspace: boolean
+  /** A saved workspace's file. */
+  file: string | null
+  /** Whether it's a workspace not saved to a file yet. */
+  untitled: boolean
+}
+
+/** A folder of what's open. */
+export interface FolderInfo {
+  root: string
+  /** What the explorer calls it. */
   name: string
   trust: Trust
 }
+
+/** What's open, as recent entries and sessions name it. */
+export type WorkspaceId =
+  | { kind: 'folder'; path: string }
+  | { kind: 'file'; path: string }
+  | { kind: 'untitled'; id: string }
 
 export interface DirectoryEntry {
   name: string
@@ -71,6 +97,19 @@ export type SearchEvent =
 /** `system`, `dark`, `light`, or a contributed theme's id. */
 export type Theme = string
 
+/** What a workspace folder's own settings change in how its files show. */
+export interface FolderEditorSettings {
+  root: string
+  tabSize: number
+  wordWrap: FrontendSettings['wordWrap']
+  wordWrapColumn: number
+  wrappingIndent: FrontendSettings['wrappingIndent']
+  renderWhitespace: FrontendSettings['renderWhitespace']
+  renderIndentGuides: boolean
+  rulers: number[]
+  lineNumbers: FrontendSettings['lineNumbers']
+}
+
 export interface FrontendSettings {
   theme: Theme
   /** `default` or a contributed icon theme's id. */
@@ -109,6 +148,8 @@ export interface FrontendSettings {
   openWebLinks: string
   /** Who opens file links: `auto`, `default`, or a link handler's id. */
   openFileLinks: string
+  /** How files in workspace folders with settings of their own show (ADR 0063). */
+  folders: FolderEditorSettings[]
 }
 
 /** How wrapped rows after a line's first are indented, as VS Code's `wrappingIndent`. */
@@ -191,12 +232,23 @@ export interface SavedUi {
 }
 
 /** Where a switch of folder goes. */
-export type SwitchTarget = { kind: 'folder'; path: string } | { kind: 'pick' } | { kind: 'none' }
+export type SwitchTarget =
+  /** A folder, or a workspace file, by path. */
+  | { kind: 'path'; path: string }
+  /** One opened before. */
+  | { kind: 'workspace'; workspace: WorkspaceId }
+  /** A folder the user picks. */
+  | { kind: 'pick' }
+  /** A workspace file the user picks. */
+  | { kind: 'pickWorkspace' }
+  | { kind: 'none' }
 
-/** A folder opened recently. */
-export interface RecentFolder {
-  path: string
+/** A folder or workspace opened recently. */
+export interface RecentWorkspace {
+  workspace: WorkspaceId
   name: string
+  /** Where it is: the folder's path, the workspace file's, or an untitled one's folders. */
+  detail: string
 }
 
 export type AppEvent =
@@ -321,12 +373,27 @@ export const switchWorkspace = (
   layout: Record<string, unknown>,
   files: readonly string[] = [],
 ) => call<boolean>('workspace_switch', { target, layout, files })
-/** Folders opened recently, most recently first (not the open one). */
-export const recentFolders = () => call<RecentFolder[]>('workspace_recent')
-export const forgetRecentFolder = (path: string) => call<void>('workspace_forget_recent', { path })
-/** Trusts the open folder (or, with `parent`, the folder it's in), or records that the user doesn't. */
-export const setWorkspaceTrust = (trusted: boolean, parent: boolean) =>
-  call<void>('workspace_set_trust', { trusted, parent })
+/** What was opened recently, most recently first (not what's open). */
+export const recentWorkspaces = () => call<RecentWorkspace[]>('workspace_recent')
+export const forgetRecentWorkspace = (workspace: WorkspaceId) =>
+  call<void>('workspace_forget_recent', { workspace })
+/**
+ * Adds folders (`paths`, or folders the user picks) to what's open, making
+ * a folder open on its own an untitled workspace. `null` if cancelled.
+ */
+export const addWorkspaceFolders = (paths?: readonly string[]) =>
+  call<WorkspaceInfo | null>('workspace_add_folders', { paths: paths ?? null })
+/** Takes a folder out of the open workspace. */
+export const removeWorkspaceFolder = (path: string) =>
+  call<WorkspaceInfo>('workspace_remove_folder', { path })
+/** Saves the open workspace to a file the user picks. `null` if cancelled. */
+export const saveWorkspaceAs = () => call<WorkspaceInfo | null>('workspace_save_as')
+/**
+ * Trusts open folders (or, with `parent`, the folders they're in), or
+ * records that the user doesn't: `folders`, or every open folder.
+ */
+export const setWorkspaceTrust = (trusted: boolean, parent: boolean, folders?: readonly string[]) =>
+  call<void>('workspace_set_trust', { trusted, parent, folders: folders ?? null })
 export const listDirectory = (path: string) =>
   call<DirectoryEntry[]>('workspace_list_dir', { path })
 /** Creates an empty file or a folder; `name` may include subfolders (`src/lib.rs`). */

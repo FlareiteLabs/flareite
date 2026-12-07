@@ -1,17 +1,17 @@
-package flareite:extension@2.5.0;
+package flareite:extension@2.6.0;
 
 /// Files in the folder open in the editor, e.g. to format every file in a
 /// folder from the explorer's menu. Reading needs the `files-read`
 /// permission and writing `files-write` (they aren't listed in
-/// `activation.granted`). Paths are absolute, and only files inside the
-/// open folder can be used.
+/// `activation.granted`). Paths are absolute, and only files inside an
+/// open folder (any of a workspace's, 2.6) can be used.
 interface files {
   /// Why a file call failed.
   variant file-error {
     /// The permission the call needs (`files-read` or `files-write`) isn't
     /// granted.
     permission-denied(string),
-    /// No folder is open, or the path isn't inside it.
+    /// No folder is open, or the path isn't inside one.
     outside-folder,
     not-found,
     /// A folder was given where a file is needed, or the other way round.
@@ -42,7 +42,8 @@ interface files {
     bytes: list<u8>,
   }
 
-  /// The open folder, if there is one.
+  /// The open folder (a workspace's first), if there is one. See
+  /// `workspace::folders` for them all.
   folder: func() -> result<option<string>, file-error>;
 
   /// The files in `folder` and its subfolders, except those the user's

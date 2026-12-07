@@ -2,15 +2,16 @@
 //! JSON in the app's local data directory, written atomically whenever it
 //! changes.
 //!
-//! - **Global** (`state.json`): the open folder, the folders opened
-//!   recently, files' folded regions, the frontend's window-wide settings
-//!   (zoom, minimap), and update bookkeeping.
-//! - **Per folder** (`sessions/<hash>.json`; `sessions/no-folder.json` for
-//!   no folder open): the frontend's layout (tabs, terminals, layout tabs,
-//!   windows), the open files, and the active one. Opening another folder
-//!   switches to its session (`workspace::switch`), and each switch starts
-//!   a new generation: saves from the workbench of an earlier one, which
-//!   would write one folder's layout into another's, are dropped.
+//! - **Global** (`state.json`): what's open (a folder or a workspace, ADR
+//!   0063), what was opened recently, files' folded regions, the frontend's
+//!   window-wide settings (zoom, minimap), and update bookkeeping.
+//! - **Per folder or workspace** (`sessions/<key>.json`;
+//!   `sessions/no-folder.json` for nothing open): the frontend's layout
+//!   (tabs, terminals, layout tabs, windows), the open files, and the active
+//!   one. Opening another switches to its session (`workspace::switch`), and
+//!   each switch starts a new generation: saves from the workbench of an
+//!   earlier one, which would write one folder's layout into another's, are
+//!   dropped.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::editor::EditorState;
 use crate::editor::fold_memory::FileFolds;
 use crate::error::CommandError;
+use crate::workspace_file::WorkspaceId;
 
 const FILE_NAME: &str = "state.json";
 const SESSIONS_DIR: &str = "sessions";
@@ -30,15 +32,15 @@ const NO_FOLDER: &str = "no-folder";
 pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
 /// Largest window-wide settings object accepted from the frontend.
 const MAX_SHARED_BYTES: usize = 4 * 1024;
-/// Most folders remembered as opened recently.
+/// Most folders and workspaces remembered as opened recently.
 const MAX_RECENT: usize = 20;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
-  pub workspace: Option<PathBuf>,
-  /// Folders opened, most recently first.
-  pub recent: Vec<PathBuf>,
+  pub workspace: Option<WorkspaceId>,
+  /// Folders and workspaces opened, most recently first.
+  pub recent: Vec<WorkspaceId>,
   /// Files' folded regions, most recently recorded first.
   pub folds: Vec<FileFolds>,
   /// Owned by the frontend: what applies whichever folder is open (zoom,
@@ -52,12 +54,12 @@ pub struct UiState {
   pub failed_update: Option<String>,
 }
 
-/// What's kept for one folder (or for no folder open).
+/// What's kept for one folder or workspace (or for nothing open).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Session {
-  /// The folder it's for; `None` for no folder open.
-  pub folder: Option<PathBuf>,
+  /// What it's for; `None` for nothing open.
+  pub workspace: Option<WorkspaceId>,
   pub open_files: Vec<PathBuf>,
   pub active_file: Option<PathBuf>,
   /// Owned by the frontend (where everything is docked, expanded folders,
@@ -118,8 +120,8 @@ impl UiStateStore {
       }),
       ephemeral: AtomicBool::new(false),
     };
-    let folder = state.workspace.clone();
-    let session = match store.read_session(folder.as_deref()) {
+    let workspace = state.workspace.clone();
+    let session = match store.read_session(workspace.as_ref()) {
       Some(session) => session,
       // From before sessions: what was saved becomes the folder's.
       None if !legacy.layout.is_null() || !legacy.open_files.is_empty() => {
@@ -127,7 +129,7 @@ impl UiStateStore {
           state.shared = legacy.layout.clone();
         }
         let session = Session {
-          folder: folder.clone(),
+          workspace: workspace.clone(),
           open_files: legacy.open_files,
           active_file: legacy.active_file,
           layout: legacy.layout,
@@ -137,7 +139,7 @@ impl UiStateStore {
         session
       }
       None => Session {
-        folder,
+        workspace,
         ..Session::default()
       },
     };
@@ -188,18 +190,23 @@ impl UiStateStore {
     }
   }
 
-  /// Puts `folder` first among the folders opened recently.
-  pub fn note_recent(&self, folder: &Path) {
+  /// The local data directory, if there is one.
+  pub fn data_dir(&self) -> Option<&Path> {
+    self.dir.as_deref()
+  }
+
+  /// Puts `workspace` first among those opened recently.
+  pub fn note_recent(&self, workspace: &WorkspaceId) {
     self.update(|state| {
-      state.recent.retain(|recent| recent != folder);
-      state.recent.insert(0, folder.to_path_buf());
+      state.recent.retain(|recent| recent != workspace);
+      state.recent.insert(0, workspace.clone());
       state.recent.truncate(MAX_RECENT);
     });
   }
 
-  /// Forgets a folder opened recently.
-  pub fn forget_recent(&self, folder: &Path) {
-    self.update(|state| state.recent.retain(|recent| recent != folder));
+  /// Forgets something opened recently.
+  pub fn forget_recent(&self, workspace: &WorkspaceId) {
+    self.update(|state| state.recent.retain(|recent| recent != workspace));
   }
 
   /// The open folder's session.
@@ -229,48 +236,59 @@ impl UiStateStore {
     true
   }
 
-  /// Switches to `folder`'s session (`None`: no folder's), as saved, or a
-  /// new one with `layout` if none is.
-  pub fn switch_session(&self, folder: Option<&Path>, layout: serde_json::Value) {
-    let session = self.read_session(folder).unwrap_or_else(|| Session {
-      folder: folder.map(Path::to_path_buf),
+  /// Switches to `workspace`'s session (`None`: nothing open's), as saved,
+  /// or a new one with `layout` if none is.
+  pub fn switch_session(&self, workspace: Option<&WorkspaceId>, layout: serde_json::Value) {
+    let session = self.read_session(workspace).unwrap_or_else(|| Session {
+      workspace: workspace.cloned(),
       layout,
       ..Session::default()
     });
     let mut current = self.lock_current();
     current.session = session;
     current.generation += 1;
-    tracing::info!(folder = ?folder, generation = current.generation, "switched session");
+    tracing::info!(workspace = ?workspace, generation = current.generation, "switched session");
   }
 
-  fn session_file(dir: &Path, folder: Option<&Path>) -> PathBuf {
-    let name = folder.map_or_else(
-      || NO_FOLDER.to_owned(),
-      |folder| format!("{:016x}", fnv1a(folder.to_string_lossy().as_bytes())),
-    );
+  /// Keeps the open session as `workspace`'s: a folder became a workspace,
+  /// or a workspace was saved to a file. The old one's file is removed.
+  /// The generation stays, since the workbench shows the same session.
+  pub fn move_session(&self, workspace: &WorkspaceId) {
+    let mut current = self.lock_current();
+    let previous = current.session.workspace.replace(workspace.clone());
+    self.write_session(&current.session);
+    if let (Some(dir), Some(previous)) = (self.writes(), previous)
+      && previous != *workspace
+    {
+      let _ = std::fs::remove_file(Self::session_file(dir, Some(&previous)));
+    }
+  }
+
+  fn session_file(dir: &Path, workspace: Option<&WorkspaceId>) -> PathBuf {
+    let name = workspace.map_or_else(|| NO_FOLDER.to_owned(), WorkspaceId::key);
     dir.join(SESSIONS_DIR).join(format!("{name}.json"))
   }
 
-  /// `folder`'s session as saved; `None` if there is none (or it's
-  /// unreadable, or another folder's whose name hashes the same).
-  fn read_session(&self, folder: Option<&Path>) -> Option<Session> {
-    let file = Self::session_file(self.dir.as_deref()?, folder);
+  /// `workspace`'s session as saved; `None` if there is none (or it's
+  /// unreadable, or another's whose name hashes the same).
+  fn read_session(&self, workspace: Option<&WorkspaceId>) -> Option<Session> {
+    let file = Self::session_file(self.dir.as_deref()?, workspace);
     let text = std::fs::read_to_string(&file).ok()?;
     let session: Session = serde_json::from_str(&text)
       .inspect_err(
         |error| tracing::warn!(%error, file = %file.display(), "ignoring invalid saved session"),
       )
       .ok()?;
-    (session.folder.as_deref() == folder).then_some(session)
+    (session.workspace.as_ref() == workspace).then_some(session)
   }
 
   fn write_session(&self, session: &Session) {
     let Some(dir) = self.writes() else {
       return;
     };
-    let file = Self::session_file(dir, session.folder.as_deref());
+    let file = Self::session_file(dir, session.workspace.as_ref());
     if let Err(error) = write_atomically(&file, session) {
-      tracing::warn!(%error, "could not save the folder's session");
+      tracing::warn!(%error, "could not save the session");
     }
   }
 }
@@ -281,13 +299,6 @@ fn write_atomically(path: &Path, value: &impl Serialize) -> std::io::Result<()> 
   }
   let bytes = serde_json::to_vec_pretty(value)?;
   flareite_workspace::write_file_atomically(path, &bytes)
-}
-
-/// A stable 64-bit hash (FNV-1a), for file names.
-fn fnv1a(bytes: &[u8]) -> u64 {
-  bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-  })
 }
 
 /// Records which files are open, after documents are opened, closed, or saved
@@ -376,16 +387,22 @@ pub fn ui_state_save(
 mod tests {
   use super::*;
 
+  fn folder(path: &str) -> WorkspaceId {
+    WorkspaceId::Folder {
+      path: PathBuf::from(path),
+    }
+  }
+
   #[test]
   fn state_round_trips_through_disk() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = UiStateStore::load(Some(dir.path().to_path_buf()));
     assert_eq!(store.get(), UiState::default());
     store.update(|state| {
-      state.workspace = Some(PathBuf::from("/projects/demo"));
+      state.workspace = Some(folder("/projects/demo"));
       state.shared = serde_json::json!({ "zoom": 1.5 });
     });
-    store.switch_session(Some(Path::new("/projects/demo")), serde_json::json!({}));
+    store.switch_session(Some(&folder("/projects/demo")), serde_json::json!({}));
     store.update_session(None, |session| {
       session.layout = serde_json::json!({ "expanded": ["/projects/demo/src"] });
       session.open_files = vec![PathBuf::from("/projects/demo/a.rs")];
@@ -405,30 +422,61 @@ mod tests {
   }
 
   #[test]
-  fn each_folder_keeps_its_own_session() {
+  fn each_folder_and_workspace_keeps_its_own_session() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = UiStateStore::load(Some(dir.path().to_path_buf()));
-    let (one, two) = (Path::new("/projects/one"), Path::new("/projects/two"));
-    store.switch_session(Some(one), serde_json::json!({}));
+    let (one, two) = (folder("/projects/one"), folder("/projects/two"));
+    let file = WorkspaceId::File {
+      path: PathBuf::from("/projects/one"),
+    };
+    store.switch_session(Some(&one), serde_json::json!({}));
     store.update_session(None, |session| {
-      session.open_files = vec![one.join("a.rs")];
+      session.open_files = vec![PathBuf::from("/projects/one/a.rs")];
     });
-    // A folder without a session starts from the template.
-    store.switch_session(Some(two), serde_json::json!({ "dock": "template" }));
+    // One without a session starts from the template.
+    store.switch_session(Some(&two), serde_json::json!({ "dock": "template" }));
     assert_eq!(
       store.session().layout,
       serde_json::json!({ "dock": "template" })
     );
     assert!(store.session().open_files.is_empty());
     store.update_session(None, |session| {
-      session.open_files = vec![two.join("b.rs")];
+      session.open_files = vec![PathBuf::from("/projects/two/b.rs")];
     });
-    store.switch_session(Some(one), serde_json::json!({}));
-    assert_eq!(store.session().open_files, vec![one.join("a.rs")]);
+    // A workspace file at a folder's path isn't that folder.
+    store.switch_session(Some(&file), serde_json::json!({}));
+    assert!(store.session().open_files.is_empty());
+    store.switch_session(Some(&one), serde_json::json!({}));
+    assert_eq!(
+      store.session().open_files,
+      vec![PathBuf::from("/projects/one/a.rs")]
+    );
     store.switch_session(None, serde_json::json!({}));
-    assert_eq!(store.session().folder, None);
-    store.switch_session(Some(two), serde_json::json!({}));
-    assert_eq!(store.session().open_files, vec![two.join("b.rs")]);
+    assert_eq!(store.session().workspace, None);
+    store.switch_session(Some(&two), serde_json::json!({}));
+    assert_eq!(
+      store.session().open_files,
+      vec![PathBuf::from("/projects/two/b.rs")]
+    );
+  }
+
+  #[test]
+  fn a_session_moves_when_its_folder_becomes_a_workspace() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = UiStateStore::load(Some(dir.path().to_path_buf()));
+    let one = folder("/projects/one");
+    store.switch_session(Some(&one), serde_json::json!({}));
+    store.update_session(None, |session| {
+      session.layout = serde_json::json!({ "kept": true });
+    });
+    let untitled = WorkspaceId::Untitled { id: "u1".into() };
+    store.move_session(&untitled);
+    assert_eq!(store.session().workspace, Some(untitled.clone()));
+    // The folder's own session went with it.
+    store.switch_session(Some(&one), serde_json::json!({}));
+    assert_eq!(store.session().layout, serde_json::json!({}));
+    store.switch_session(Some(&untitled), serde_json::json!({}));
+    assert_eq!(store.session().layout, serde_json::json!({ "kept": true }));
   }
 
   #[test]
@@ -436,7 +484,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = UiStateStore::load(Some(dir.path().to_path_buf()));
     let before = store.generation();
-    store.switch_session(Some(Path::new("/projects/one")), serde_json::json!({}));
+    store.switch_session(Some(&folder("/projects/one")), serde_json::json!({}));
     assert!(!store.update_session(Some(before), |session| {
       session.layout = serde_json::json!({ "stale": true });
     }));
@@ -460,7 +508,7 @@ mod tests {
     std::fs::write(dir.path().join(FILE_NAME), legacy.to_string()).expect("write");
     let store = UiStateStore::load(Some(dir.path().to_path_buf()));
     let session = store.session();
-    assert_eq!(session.folder, Some(PathBuf::from("/projects/demo")));
+    assert_eq!(session.workspace, Some(folder("/projects/demo")));
     assert_eq!(
       session.open_files,
       vec![PathBuf::from("/projects/demo/a.rs")]
@@ -479,13 +527,10 @@ mod tests {
   fn recent_folders_are_most_recent_first() {
     let store = UiStateStore::load(None);
     for name in ["/a", "/b", "/a"] {
-      store.note_recent(Path::new(name));
+      store.note_recent(&folder(name));
     }
-    assert_eq!(
-      store.get().recent,
-      vec![PathBuf::from("/a"), PathBuf::from("/b")]
-    );
-    store.forget_recent(Path::new("/a"));
-    assert_eq!(store.get().recent, vec![PathBuf::from("/b")]);
+    assert_eq!(store.get().recent, vec![folder("/a"), folder("/b")]);
+    store.forget_recent(&folder("/a"));
+    assert_eq!(store.get().recent, vec![folder("/b")]);
   }
 }

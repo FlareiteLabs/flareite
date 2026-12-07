@@ -1,4 +1,4 @@
-package flareite:extension@2.5.0;
+package flareite:extension@2.6.0;
 
 /// The language servers the extension declares, which Flareite
 /// runs: their arguments, settings, and workspace folders, as the
@@ -32,9 +32,10 @@ interface language-servers {
   restart: func(server: string) -> result<_, api-error>;
 
   /// Replaces the workspace folders one of its servers gets besides its
-  /// root (2.3): for projects inside the open folder the server wouldn't
+  /// root (2.3): for projects inside an open folder the server wouldn't
   /// find on its own, such as a Cargo package a workspace excludes. Each
-  /// is an absolute path to a folder inside the open folder. The instance
+  /// is an absolute path to a folder inside an open folder (any of a
+  /// workspace's, 2.6). The instance
   /// whose root contains a folder gets it: it's told with
   /// `workspace/didChangeWorkspaceFolders`, or restarts if it can't hear
   /// of folders changing. An empty list removes them. At most 64.

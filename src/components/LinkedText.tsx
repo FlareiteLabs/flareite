@@ -10,7 +10,7 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { findCandidates, findLinks, findWebLinks, type FoundLink } from '../state/linkFinder'
 import { followsLink, LINK_TOOLTIP, openLink } from '../state/links'
-import { workspaceStore } from '../state/workspace'
+import { workspaceRoots } from '../state/workspace'
 import './LinkedText.css'
 
 interface Props {
@@ -33,8 +33,7 @@ export function LinkedText({ text, folders }: Props) {
       return
     }
     let live = true
-    const root = workspaceStore.get().info?.root
-    const within = folders ?? (root ? [root] : [])
+    const within = folders ?? workspaceRoots()
     void findLinks(text, within).then(links => {
       if (live) {
         setFound({ text, links })

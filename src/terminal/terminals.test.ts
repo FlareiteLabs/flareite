@@ -182,6 +182,7 @@ describe('terminals', () => {
       autoSaveDelay: 1000,
       openWebLinks: 'auto',
       openFileLinks: 'auto',
+      folders: [],
     })
     const { options } = xtermOf(id)
     expect(options.fontSize).toBe(18)

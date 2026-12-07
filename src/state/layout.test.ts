@@ -6,6 +6,7 @@ describe('parseLayout', () => {
     const dock = { main: 'main', root: { kind: 'group', id: 'main', items: [], active: null } }
     expect(parseLayout({ expanded: ['/a'], minimapVisible: false, zoom: 1.25, dock })).toEqual({
       expanded: ['/a'],
+      collapsedRoots: [],
       minimapVisible: false,
       zoom: 1.25,
       dock,

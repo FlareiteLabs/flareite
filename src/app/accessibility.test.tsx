@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 import { registerCommands } from '../commands/registry'
 import { openContextMenu } from '../components/contextMenuState'
 import { openPalette, paletteStore } from '../components/paletteState'
@@ -156,7 +157,7 @@ describe('accessibility (axe)', () => {
       ignored: false,
     })
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map([['/w', [entry('src', true), entry('README.md', false)]]]),
       indexing: false,
     })
@@ -248,7 +249,7 @@ describe('accessibility (axe)', () => {
       clipboard: vi.fn(() => Promise.resolve(view)),
     }
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map(),
       indexing: false,
     })

@@ -1,5 +1,5 @@
-//! Workspace Trust: whether the user trusts the files of the folder open in
-//! the editor.
+//! Workspace Trust: whether the user trusts the files of the folders open in
+//! the editor, each on its own (ADR 0063).
 //!
 //! Programs that work on a folder may run code from it: a language server
 //! builds the project (rust-analyzer runs build scripts), and Git runs hooks
@@ -165,13 +165,23 @@ pub fn trust_of(app: &AppHandle, folder: &Path) -> Trust {
   app.state::<TrustState>().decision(folder)
 }
 
-/// Whether programs may run on the open folder: it's trusted, or none is
-/// open.
+/// Whether programs may run on every open folder: they're all trusted, or
+/// none is open.
 pub fn workspace_trusted(app: &AppHandle) -> bool {
   app
     .state::<WorkspaceState>()
-    .root()
-    .is_none_or(|root| trust_of(app, &root) == Trust::Trusted)
+    .roots()
+    .iter()
+    .all(|root| trust_of(app, root) == Trust::Trusted)
+}
+
+/// Whether programs may run on `path`: the open folder it's in is trusted,
+/// or (outside them all) every open folder is.
+pub fn trusted_for(app: &AppHandle, path: &Path) -> bool {
+  match app.state::<WorkspaceState>().root_of(path) {
+    Some(root) => trust_of(app, &root) == Trust::Trusted,
+    None => workspace_trusted(app),
+  }
 }
 
 /// Tells everything that depends on trust that it changed: the frontend,
@@ -180,7 +190,7 @@ pub fn changed(app: &AppHandle) {
   let Some(workspace) = crate::workspace::info(app) else {
     return;
   };
-  tracing::info!(root = %workspace.root, trust = ?workspace.trust, "workspace trust changed");
+  tracing::info!(name = %workspace.name, trust = ?workspace.trust, "workspace trust changed");
   events::emit(app, AppEvent::WorkspaceTrustChanged { workspace });
   app.state::<LspState>().restart_all(app);
   if let Some(host) = app.state::<ExtensionsState>().host() {
@@ -190,20 +200,36 @@ pub fn changed(app: &AppHandle) {
   let _ = crate::settings::folder_changed(app, false);
 }
 
-/// Trusts the open folder (or, with `parent`, the folder it's in), or
-/// records that the user doesn't.
+/// Trusts open folders (or, with `parent`, the folders they're in), or
+/// records that the user doesn't: `folders`, or every open folder.
 #[tauri::command]
 pub fn workspace_set_trust(
   app: AppHandle,
   trust: State<'_, TrustState>,
   trusted: bool,
   parent: bool,
+  folders: Option<Vec<String>>,
 ) -> Result<(), CommandError> {
-  let root = app
-    .state::<WorkspaceState>()
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
-  trust.decide(&root, trusted, parent);
+  let roots = app.state::<WorkspaceState>().roots();
+  if roots.is_empty() {
+    return Err(CommandError::new("noWorkspace", "No folder is open."));
+  }
+  let chosen: Vec<PathBuf> = match folders {
+    Some(folders) => {
+      let chosen: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+      if let Some(stranger) = chosen.iter().find(|folder| !roots.contains(folder)) {
+        return Err(CommandError::new(
+          "notInWorkspace",
+          format!("{} isn't an open folder.", stranger.display()),
+        ));
+      }
+      chosen
+    }
+    None => roots,
+  };
+  for folder in &chosen {
+    trust.decide(folder, trusted, parent);
+  }
   changed(&app);
   Ok(())
 }

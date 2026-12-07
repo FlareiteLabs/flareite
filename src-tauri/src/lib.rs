@@ -34,6 +34,7 @@ mod ui_state;
 mod web_pages;
 mod windows;
 mod workspace;
+mod workspace_file;
 
 use std::time::Instant;
 
@@ -252,6 +253,9 @@ pub fn run() {
       workspace::workspace_switch,
       workspace::workspace_recent,
       workspace::workspace_forget_recent,
+      workspace::workspace_add_folders,
+      workspace::workspace_remove_folder,
+      workspace::workspace_save_as,
       trust::workspace_set_trust,
       workspace::workspace_list_dir,
       workspace::workspace_create,

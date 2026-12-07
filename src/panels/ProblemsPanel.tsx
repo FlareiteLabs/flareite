@@ -20,7 +20,7 @@ import {
 } from '../state/problems'
 import { extensionQuery, openSettings } from '../state/settings'
 import { createStore, useStore } from '../state/store'
-import { workspaceStore } from '../state/workspace'
+import { workspaceFolderOf, workspaceStore } from '../state/workspace'
 import { themeKind } from '../themes/theme'
 import './ProblemsPanel.css'
 
@@ -303,7 +303,8 @@ const severityName = (severity: FileProblem['severity']) =>
 function FileGroup({ file }: { file: FileProblems }) {
   const iconTheme = useStore(iconThemeStore)
   const light = useStore(themeKind) === 'light'
-  const root = useStore(workspaceStore).info?.root ?? null
+  const info = useStore(workspaceStore).info
+  const root = file.path ? (workspaceFolderOf(file.path, info)?.root ?? null) : null
   return (
     <ProblemsGroup
       groupKey={`file:${fileKey(file)}`}

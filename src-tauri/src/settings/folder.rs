@@ -1,6 +1,8 @@
 //! A folder's own settings: `.flareite/settings.toml` in the folder open in
 //! the editor, applied over the user's settings while the folder is open
-//! and trusted.
+//! and trusted. In a workspace of several folders (ADR 0063), the
+//! workspace file's `[settings]` take that place, and each folder's own
+//! file sets only `[editor]`, for its own files.
 //!
 //! A folder can change only settings that are safe to take from its files
 //! (see [`applies`]): how the editor edits and searches, its schemas,
@@ -97,14 +99,89 @@ impl FolderSettings {
     folder
   }
 
-  /// Takes the file's text: what applies, what doesn't, and whether it's
-  /// valid on its own.
-  pub fn load(&mut self, text: &str) {
+  /// The settings of the workspace whose file is `file` (its
+  /// `[settings]`), which apply while every folder is trusted (`trusted`).
+  /// Paths in them are relative to the file's folder.
+  pub fn read_workspace(file: &Path, trusted: bool) -> Self {
+    let mut workspace = Self {
+      root: file.parent().map(Path::to_path_buf).unwrap_or_default(),
+      path: file.to_path_buf(),
+      exists: true,
+      trusted,
+      applied: toml::Table::new(),
+      table: toml::Table::new(),
+      ignored: Vec::new(),
+      associations: Vec::new(),
+      error: None,
+    };
+    match std::fs::read_to_string(file) {
+      Ok(text) => workspace.load_workspace(&text),
+      Err(error) => {
+        workspace.error = Some(format!("Could not read {}: {error}", file.display()));
+      }
+    }
+    workspace
+  }
+
+  /// Takes a workspace file's text: its `[settings]`.
+  pub fn load_workspace(&mut self, text: &str) {
+    match text.parse::<toml::Table>() {
+      Ok(mut file) => {
+        let settings = match file.remove("settings") {
+          Some(toml::Value::Table(settings)) => settings,
+          None => toml::Table::new(),
+          Some(_) => {
+            self.clear();
+            self.error = Some("[settings] must be a table".into());
+            return;
+          }
+        };
+        self.load_table(settings);
+      }
+      Err(error) => {
+        self.clear();
+        self.error = Some(error.to_string());
+      }
+    }
+  }
+
+  /// Keeps only what a folder of a workspace of several sets for its own
+  /// files, `[editor]`; the rest of its file is ignored, as the workspace
+  /// file sets it for all of them.
+  pub fn editor_only(mut self) -> Self {
+    let others: Vec<String> = self
+      .applied
+      .keys()
+      .filter(|key| *key != "editor")
+      .cloned()
+      .collect();
+    for key in others {
+      self.applied.remove(&key);
+      self
+        .ignored
+        .push(format!("{key} (set it in the workspace file)"));
+    }
+    if !self.associations.is_empty() {
+      self.associations.clear();
+      self
+        .ignored
+        .push("schemas.associations (set it in the workspace file)".into());
+    }
+    self
+  }
+
+  fn clear(&mut self) {
     self.applied.clear();
     self.table.clear();
     self.ignored.clear();
     self.associations.clear();
     self.error = None;
+  }
+
+  /// Takes the file's text: what applies, what doesn't, and whether it's
+  /// valid on its own.
+  pub fn load(&mut self, text: &str) {
+    self.clear();
     let table: toml::Table = match text.parse() {
       Ok(table) => table,
       Err(error) => {
@@ -112,6 +189,11 @@ impl FolderSettings {
         return;
       }
     };
+    self.load_table(table);
+  }
+
+  fn load_table(&mut self, table: toml::Table) {
+    self.clear();
     let (mut applied, ignored) = split(&table);
     self.associations = take_associations(&mut applied);
     self.table = table;
@@ -270,6 +352,52 @@ mod tests {
     assert!(!applies(&["lsp", "servers", "x", "command"]));
     assert!(applies(&["lsp", "servers", "x", "settings", "x.mode"]));
     assert!(!applies(&["workbench", "theme"]));
+  }
+
+  #[test]
+  fn workspaces_set_settings_in_their_file_and_folders_only_their_editor() {
+    let mut workspace =
+      FolderSettings::read_workspace(Path::new("/nonexistent/a.flareite-workspace"), true);
+    assert!(workspace.error.is_some());
+    workspace.load_workspace(
+      "[[folders]]
+path = \"x\"
+[settings.files]
+exclude = [\"**/out\"]
+[settings.terminal]
+scrollback = 5
+",
+    );
+    assert!(workspace.in_effect());
+    assert_eq!(
+      workspace.applied,
+      table(
+        "[files]
+exclude = [\"**/out\"]
+"
+      )
+    );
+    assert_eq!(workspace.ignored, ["terminal"]);
+
+    let mut folder = FolderSettings::read(Path::new("/nonexistent-folder"), true);
+    folder.exists = true;
+    folder.load(
+      "[editor]
+tab_size = 2
+[files]
+exclude = [\"a\"]
+",
+    );
+    let folder = folder.editor_only();
+    assert_eq!(
+      folder.applied,
+      table(
+        "[editor]
+tab_size = 2
+"
+      )
+    );
+    assert_eq!(folder.ignored, ["files (set it in the workspace file)"]);
   }
 
   #[test]

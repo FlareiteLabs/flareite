@@ -1,10 +1,10 @@
 /**
- * The open folder and the explorer tree. Directory listings are fetched
- * lazily when a folder is expanded and refreshed when the backend reports
- * changes inside it.
+ * What's open (a folder, or a workspace of folders, ADR 0063) and the
+ * explorer tree. Directory listings are fetched lazily when a folder is
+ * expanded and refreshed when the backend reports changes inside it.
  */
 import * as ipc from '../ipc/workspace'
-import type { DirectoryEntry, WorkspaceInfo } from '../ipc/workspace'
+import type { DirectoryEntry, FolderInfo, WorkspaceInfo } from '../ipc/workspace'
 import { layoutForNewFolder, layoutStore, saveLayoutNow, updateLayout } from './layout'
 import { openQuickPick } from '../components/paletteState'
 import { reportError } from './notifications'
@@ -28,22 +28,59 @@ export const workspaceStore = createStore<WorkspaceState>({
 
 const expanded = () => new Set(layoutStore.get().expanded)
 
-/** Sets the workspace and loads the root and previously expanded folders. */
+/** The open folders' paths, in order. */
+export function workspaceRoots(info = workspaceStore.get().info): string[] {
+  return info ? info.folders.map(folder => folder.root) : []
+}
+
+/** The innermost open folder holding `path` (or being it), if one does. */
+export function workspaceFolderOf(
+  path: string,
+  info = workspaceStore.get().info,
+): FolderInfo | null {
+  let found: FolderInfo | null = null
+  for (const folder of info?.folders ?? []) {
+    if (isWithin(path, folder.root) && (!found || folder.root.length > found.root.length)) {
+      found = folder
+    }
+  }
+  return found
+}
+
+/** Whether `path` is one of the open folders themselves. */
+export function isRoot(path: string, info = workspaceStore.get().info): boolean {
+  return workspaceRoots(info).includes(path)
+}
+
+/**
+ * Whether the explorer shows each folder as a row of its own: in a
+ * workspace, rather than a folder open on its own.
+ */
+export function showsRoots(info = workspaceStore.get().info): boolean {
+  return info?.workspace ?? false
+}
+
+/** Sets what's open and loads its folders and previously expanded folders. */
 export function setWorkspace(info: WorkspaceInfo | null): void {
   workspaceStore.set({ info, listings: new Map(), indexing: info !== null })
   if (info) {
-    void load(info.root)
+    const roots = workspaceRoots(info)
+    roots.forEach(root => void load(root))
     for (const path of expanded()) {
-      if (path.startsWith(info.root)) {
+      if (!roots.includes(path) && roots.some(root => isWithin(path, root))) {
         void load(path)
       }
     }
   }
 }
 
-/** Whether the user trusts the open folder changed; its listings stay. */
+/** Whether the user trusts the open folders changed; their listings stay. */
 export function setWorkspaceTrustInfo(info: WorkspaceInfo): void {
-  workspaceStore.update(state => (state.info?.root === info.root ? { ...state, info } : state))
+  workspaceStore.update(state =>
+    state.info && workspaceRoots(state.info).join('\n') === workspaceRoots(info).join('\n')
+      ? { ...state, info }
+      : state,
+  )
 }
 
 export async function loadWorkspace(): Promise<void> {
@@ -101,10 +138,59 @@ async function switchTo(target: ipc.SwitchTarget, files: readonly string[] = [])
  */
 export async function openFolder(path?: string, files: readonly string[] = []): Promise<boolean> {
   try {
-    return await switchTo(path === undefined ? { kind: 'pick' } : { kind: 'folder', path }, files)
+    return await switchTo(path === undefined ? { kind: 'pick' } : { kind: 'path', path }, files)
   } catch (error) {
     reportError('Opening the folder', error)
     return false
+  }
+}
+
+/** Opens a workspace file the user picks, in place of what's open. */
+export async function openWorkspaceFile(): Promise<void> {
+  try {
+    await switchTo({ kind: 'pickWorkspace' })
+  } catch (error) {
+    reportError('Opening the workspace', error)
+  }
+}
+
+/**
+ * Adds folders (`paths`, or folders the user picks) to what's open, which
+ * becomes a workspace (ADR 0063). With nothing open, the first opens.
+ */
+export async function addFolderToWorkspace(paths?: readonly string[]): Promise<void> {
+  if (!workspaceStore.get().info) {
+    await openFolder(paths?.[0])
+    return
+  }
+  try {
+    const info = await ipc.addWorkspaceFolders(paths)
+    if (info) {
+      setWorkspace(info)
+    }
+  } catch (error) {
+    reportError('Adding the folder', error)
+  }
+}
+
+/** Takes a folder out of the open workspace; its documents stay open. */
+export async function removeFolderFromWorkspace(path: string): Promise<void> {
+  try {
+    setWorkspace(await ipc.removeWorkspaceFolder(path))
+  } catch (error) {
+    reportError('Removing the folder', error)
+  }
+}
+
+/** Saves the open workspace to a file the user picks. */
+export async function saveWorkspaceAs(): Promise<void> {
+  try {
+    const info = await ipc.saveWorkspaceAs()
+    if (info) {
+      setWorkspace(info)
+    }
+  } catch (error) {
+    reportError('Saving the workspace', error)
   }
 }
 
@@ -116,24 +202,36 @@ export async function closeFolder(): Promise<void> {
   }
 }
 
-/** Shows the folders opened recently, to open one. */
-export async function openRecent(): Promise<void> {
-  let recent: ipc.RecentFolder[]
+/** Opens something opened before (Open Recent). */
+export async function openRecentWorkspace(workspace: ipc.WorkspaceId): Promise<boolean> {
   try {
-    recent = await ipc.recentFolders()
+    return await switchTo({ kind: 'workspace', workspace })
+  } catch (error) {
+    reportError('Opening the folder', error)
+    return false
+  }
+}
+
+/** Shows the folders and workspaces opened recently, to open one. */
+export async function openRecent(): Promise<void> {
+  let recent: ipc.RecentWorkspace[]
+  try {
+    recent = await ipc.recentWorkspaces()
   } catch (error) {
     reportError('Listing recent folders', error)
     return
   }
   openQuickPick({
-    placeholder: recent.length > 0 ? 'Open a recent folder' : 'No folders opened recently',
+    placeholder:
+      recent.length > 0 ? 'Open a recent folder or workspace' : 'Nothing opened recently',
     items: [
-      ...recent.map(folder => ({
-        label: folder.name,
-        detail: folder.path,
-        run: () => void openFolder(folder.path),
+      ...recent.map(entry => ({
+        label: entry.name,
+        detail: entry.detail,
+        run: () => void openRecentWorkspace(entry.workspace),
       })),
       { label: 'Open Folder…', run: () => void openFolder() },
+      { label: 'Open Workspace from File…', run: () => void openWorkspaceFile() },
     ],
   })
 }
@@ -146,7 +244,7 @@ async function load(path: string): Promise<void> {
     listing = { error: error instanceof Error ? error.message : String(error) }
   }
   workspaceStore.update(state => {
-    if (!state.info || !path.startsWith(state.info.root)) {
+    if (!state.info || !workspaceFolderOf(path, state.info)) {
       return state
     }
     const listings = new Map(state.listings)
@@ -156,6 +254,15 @@ async function load(path: string): Promise<void> {
 }
 
 export function toggleFolder(path: string): void {
+  if (showsRoots() && isRoot(path)) {
+    // A workspace's folders are open unless collapsed.
+    const collapsed = new Set(layoutStore.get().collapsedRoots)
+    if (!collapsed.delete(path)) {
+      collapsed.add(path)
+    }
+    updateLayout({ collapsedRoots: [...collapsed] })
+    return
+  }
   const open = expanded()
   if (open.has(path)) {
     open.delete(path)
@@ -178,10 +285,9 @@ export async function createEntry(
   directory: boolean,
 ): Promise<string> {
   const created = await ipc.createEntry(parent, name, directory)
-  const root = workspaceStore.get().info?.root
   const open = expanded()
   for (const path of created.directories) {
-    if (path !== root) {
+    if (!isRoot(path)) {
       open.add(path)
     }
   }
@@ -238,10 +344,8 @@ function forget(path: string): void {
 
 /** Lists `path` again if it's loaded, or expanded (as a moved folder is). */
 function reload(path: string): Promise<void> {
-  const { listings, info } = workspaceStore.get()
-  return listings.has(path) || path === info?.root || expanded().has(path)
-    ? load(path)
-    : Promise.resolve()
+  const { listings } = workspaceStore.get()
+  return listings.has(path) || isRoot(path) || expanded().has(path) ? load(path) : Promise.resolve()
 }
 
 /**
@@ -251,8 +355,7 @@ function reload(path: string): Promise<void> {
  */
 export async function renameEntry(path: string, name: string): Promise<string> {
   const renamed = await ipc.renameEntry(path, name)
-  const root = workspaceStore.get().info?.root
-  const created = renamed.directories.filter(folder => folder !== root && !expanded().has(folder))
+  const created = renamed.directories.filter(folder => !isRoot(folder) && !expanded().has(folder))
   if (created.length > 0) {
     updateLayout({ expanded: [...expanded(), ...created] })
   }
@@ -306,10 +409,24 @@ export async function deleteEntries(
   return true
 }
 
-/** The folders between the workspace root and `path` (see `foldersBetween`). */
+/** The folders between the open folder holding `path` and it (see `foldersBetween`). */
 export function foldersTo(path: string): string[] | null {
-  const root = workspaceStore.get().info?.root
-  return root ? foldersBetween(root, path) : null
+  const folder = workspaceFolderOf(path)
+  return folder ? foldersBetween(folder.root, path) : null
+}
+
+/**
+ * `path` relative to the open folder holding it, with `/`, and after that
+ * folder's name when the explorer shows folders as rows (several may hold
+ * files of the same name); `null` outside them.
+ */
+export function workspaceRelative(path: string, info = workspaceStore.get().info): string | null {
+  const folder = workspaceFolderOf(path, info)
+  if (!folder || folder.root === path) {
+    return null
+  }
+  const relative = path.slice(folder.root.length + 1).replaceAll('\\', '/')
+  return showsRoots(info) ? `${folder.name}/${relative}` : relative
 }
 
 /** The separator in a path from the backend, which uses the platform's form. */
@@ -344,13 +461,18 @@ export async function revealPath(path: string): Promise<boolean> {
   if (folders.some(folder => !open.has(folder))) {
     updateLayout({ expanded: [...new Set([...open, ...folders])] })
   }
+  // Its workspace folder's row opens too.
+  const root = workspaceFolderOf(path)?.root
+  if (root && layoutStore.get().collapsedRoots.includes(root)) {
+    updateLayout({ collapsedRoots: layoutStore.get().collapsedRoots.filter(r => r !== root) })
+  }
   const { listings } = workspaceStore.get()
   await Promise.all(folders.filter(folder => !listings.has(folder)).map(load))
   return true
 }
 
 export function collapseAll(): void {
-  updateLayout({ expanded: [] })
+  updateLayout(showsRoots() ? { expanded: [], collapsedRoots: workspaceRoots() } : { expanded: [] })
 }
 
 /** Re-lists loaded directories among `directories` (absolute paths). */

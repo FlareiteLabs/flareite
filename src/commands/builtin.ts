@@ -50,10 +50,13 @@ import { openReplace } from '../state/search'
 import { notify } from '../state/notifications'
 import { resetZoom, zoomIn, zoomOut } from '../state/zoom'
 import {
+  addFolderToWorkspace,
   closeFolder,
   collapseAll,
   openFolder,
   openRecent,
+  openWorkspaceFile,
+  saveWorkspaceAs,
   workspaceStore,
 } from '../state/workspace'
 import { promptForTrust } from '../state/trust'
@@ -308,6 +311,25 @@ export const builtinCommands: Command[] = [
     title: 'Open Recent…',
     keybinding: 'mod+r',
     run: openRecent,
+  },
+  {
+    id: 'file.openWorkspace',
+    category: 'File',
+    title: 'Open Workspace from File…',
+    run: openWorkspaceFile,
+  },
+  {
+    id: 'workspaces.addFolder',
+    category: 'Workspaces',
+    title: 'Add Folder to Workspace…',
+    run: () => addFolderToWorkspace(),
+  },
+  {
+    id: 'workspaces.saveAs',
+    category: 'Workspaces',
+    title: 'Save Workspace As…',
+    enabled: hasWorkspace,
+    run: saveWorkspaceAs,
   },
   {
     id: 'file.closeFolder',

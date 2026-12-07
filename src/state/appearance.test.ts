@@ -27,6 +27,7 @@ const settings = (theme: string, colors: Record<string, string> = {}): FrontendS
   autoSaveDelay: 1000,
   openWebLinks: 'auto',
   openFileLinks: 'auto',
+  folders: [],
 })
 
 const themes = {

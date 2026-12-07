@@ -237,10 +237,33 @@ pub enum NoticeLevel {
   Warning,
 }
 
+/// What's open: a folder, or a workspace of folders (ADR 0063).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
+  /// The first folder.
   pub root: String,
+  /// The folder's name, or the workspace's.
+  pub name: String,
+  /// Whether the user trusts every folder (`unknown` while any is
+  /// undecided).
+  pub trust: crate::trust::Trust,
+  /// Every folder, the first one too, in order.
+  pub folders: Vec<FolderInfo>,
+  /// Whether it's a workspace rather than a folder open on its own.
+  pub workspace: bool,
+  /// A saved workspace's file.
+  pub file: Option<String>,
+  /// Whether it's a workspace not saved to a file yet.
+  pub untitled: bool,
+}
+
+/// A folder of what's open.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInfo {
+  pub root: String,
+  /// What the explorer calls it.
   pub name: String,
   pub trust: crate::trust::Trust,
 }

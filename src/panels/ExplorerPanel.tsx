@@ -10,7 +10,12 @@ import {
 } from 'react'
 import { CopyMinus, FilePlus, FolderOpen, FolderPlus } from 'lucide-react'
 import { executeCommand, primaryKeybinding, getCommand } from '../commands/registry'
-import { recentFolders, type DirectoryEntry, type RecentFolder } from '../ipc/workspace'
+import {
+  recentWorkspaces,
+  type DirectoryEntry,
+  type RecentWorkspace,
+  type WorkspaceInfo,
+} from '../ipc/workspace'
 import { openContextMenu, type MenuEntry } from '../components/contextMenuState'
 import { elementAt, startDrag, useDropTarget, type Drag } from '../components/drag'
 import { isMac } from '../editor/keymap'
@@ -24,10 +29,14 @@ import { fileProblemsStore, problemsByPath, type PathProblems } from '../state/p
 import { useStore } from '../state/store'
 import { themeKind } from '../themes/theme'
 import {
+  addFolderToWorkspace,
   createEntry,
   isWithin,
   openFolder,
+  openRecentWorkspace,
   parentOf,
+  removeFolderFromWorkspace,
+  showsRoots,
   toggleFolder,
   workspaceStore,
   type Listing,
@@ -121,14 +130,30 @@ function openRowMenu(
   ])
 }
 
-/** The menu of the space below the rows, for the open folder itself. */
-function openFolderMenu(x: number, y: number, root: string): void {
+/**
+ * The menu of an open folder itself: of the space below the rows, or of a
+ * workspace folder's row, which can also leave the workspace.
+ */
+function openFolderMenu(x: number, y: number, root: string, inWorkspace = false): void {
   const keys = keyHints()
   openContextMenu(x, y, [
     ...createEntries(root),
     { label: revealLabel(), hint: keys.reveal, run: () => revealInSystem(root) },
     null,
     { label: 'Paste', hint: keys.paste, disabled: !canPaste(), run: () => paste(root) },
+    null,
+    { label: 'Copy Path', hint: keys.copyPath, run: () => copyPath(root, false) },
+    null,
+    { label: 'Add Folder to Workspace…', run: () => void addFolderToWorkspace() },
+    ...(inWorkspace
+      ? [
+          {
+            label: 'Remove Folder from Workspace',
+            disabled: (workspaceStore.get().info?.folders.length ?? 0) < 2,
+            run: () => void removeFolderFromWorkspace(root),
+          },
+        ]
+      : []),
     null,
     ...contributedMenuItems('explorer/context', { path: root, directory: true }).map(item => ({
       label: item.title,
@@ -162,12 +187,41 @@ interface Row {
    * committed, whatever rules match it).
    */
   ignored: boolean
+  /** A workspace's folder itself (ADR 0063). */
+  root?: boolean
+}
+
+/**
+ * The rows of what's open: a folder's files, or each of a workspace's
+ * folders as a row of its own (open unless `collapsedRoots` has it), with
+ * its files under it.
+ */
+function workspaceRows(
+  info: WorkspaceInfo,
+  listings: ReadonlyMap<string, Listing>,
+  expanded: ReadonlySet<string>,
+  collapsedRoots: ReadonlySet<string>,
+): Row[] {
+  if (!showsRoots(info)) {
+    return flatten(info.root, listings, expanded, 0, false)
+  }
+  return info.folders.flatMap(folder => {
+    const open = !collapsedRoots.has(folder.root)
+    const row: Row = {
+      entry: { name: folder.name, path: folder.root, directory: true, ignored: false },
+      depth: 0,
+      expanded: open,
+      ignored: false,
+      root: true,
+    }
+    return open ? [row, ...flatten(folder.root, listings, expanded, 1, false)] : [row]
+  })
 }
 
 /** Folders and files of the open workspace, loaded as folders expand. */
 export function ExplorerPanel() {
   const { info, listings } = useStore(workspaceStore)
-  const { expanded } = useStore(layoutStore)
+  const { expanded, collapsedRoots } = useStore(layoutStore)
   const { documents, activeId } = useStore(documentsStore)
   const { focused, creating, renaming, clipboard, revealed } = useStore(explorerStore)
   const iconTheme = useStore(iconThemeStore)
@@ -242,8 +296,8 @@ export function ExplorerPanel() {
   const blankDropRef = useDropTarget<HTMLDivElement>(dropHandlers(false))
 
   const rows = useMemo(
-    () => (info ? flatten(info.root, listings, new Set(expanded), 0, false) : []),
-    [info, listings, expanded],
+    () => (info ? workspaceRows(info, listings, new Set(expanded), new Set(collapsedRoots)) : []),
+    [info, listings, expanded, collapsedRoots],
   )
 
   // Scroll a revealed row into view once it is listed, once per reveal.
@@ -270,7 +324,7 @@ export function ExplorerPanel() {
     )
   }
   const rootListing = listings.get(info.root)
-  if (rootListing && 'error' in rootListing) {
+  if (!showsRoots(info) && rootListing && 'error' in rootListing) {
     return (
       <p className="panel-empty">
         Could not read {info.name}: {rootListing.error}
@@ -316,7 +370,7 @@ export function ExplorerPanel() {
     if (!row || event.target !== event.currentTarget) {
       return
     }
-    if (onFileKey(event, row.entry, info.root, rowAfterDeleting(rows, focusIndex))) {
+    if (!row.root && onFileKey(event, row.entry, info.root, rowAfterDeleting(rows, focusIndex))) {
       event.preventDefault()
       return
     }
@@ -388,7 +442,7 @@ export function ExplorerPanel() {
         }}
         id={EXPLORER_TREE_ID}
         className="explorer-tree"
-        data-drop-target={dropTarget === info.root || undefined}
+        data-drop-target={(!showsRoots(info) && dropTarget === info.root) || undefined}
         role="tree"
         aria-label={info.name}
         tabIndex={0}
@@ -404,7 +458,9 @@ export function ExplorerPanel() {
           const rect = event.currentTarget.ownerDocument
             .getElementById(rowId(row.entry.path))
             ?.getBoundingClientRect()
-          if (rect) {
+          if (rect && row.root) {
+            openFolderMenu(rect.left + rect.width / 3, rect.bottom, row.entry.path, true)
+          } else if (rect) {
             const after = rowAfterDeleting(rows, focusIndex)
             openRowMenu(rect.left + rect.width / 3, rect.bottom, row.entry, after)
           }
@@ -433,14 +489,15 @@ export function ExplorerPanel() {
               data-cut={(clipboard?.cut && clipboard.paths.includes(row.entry.path)) || undefined}
               data-drop-target={
                 (dropTarget !== null &&
-                  dropTarget !== info.root &&
+                  (showsRoots(info) || dropTarget !== info.root) &&
                   isWithin(row.entry.path, dropTarget)) ||
                 undefined
               }
+              data-root={row.root || undefined}
               data-drop-folder={folderPath}
               data-closed-folder={row.entry.directory && !row.expanded ? row.entry.path : undefined}
               onPointerDown={event => {
-                if (!isRenaming) {
+                if (!isRenaming && !row.root) {
                   startDrag(event, () => ({
                     kind: 'entries',
                     paths: [row.entry.path],
@@ -468,6 +525,10 @@ export function ExplorerPanel() {
               onContextMenu={event => {
                 event.preventDefault()
                 setFocused(row.entry.path)
+                if (row.root) {
+                  openFolderMenu(event.clientX, event.clientY, row.entry.path, true)
+                  return
+                }
                 const after = rowAfterDeleting(rows, index)
                 openRowMenu(event.clientX, event.clientY, row.entry, after)
               }}
@@ -899,15 +960,15 @@ function rowId(path: string): string {
 /** Most recent folders listed while no folder is open. */
 const RECENT_SHOWN = 5
 
-/** Folders opened recently, to open one again. */
+/** Folders and workspaces opened recently, to open one again. */
 function RecentFolders() {
-  const [recent, setRecent] = useState<readonly RecentFolder[]>([])
+  const [recent, setRecent] = useState<readonly RecentWorkspace[]>([])
   useEffect(() => {
     let current = true
-    recentFolders()
-      .then(folders => {
+    recentWorkspaces()
+      .then(entries => {
         if (current) {
-          setRecent(folders.slice(0, RECENT_SHOWN))
+          setRecent(entries.slice(0, RECENT_SHOWN))
         }
       })
       .catch(() => {})
@@ -924,15 +985,15 @@ function RecentFolders() {
         Recent
       </h3>
       <ul className="explorer-recent__list">
-        {recent.map(folder => (
-          <li key={folder.path}>
+        {recent.map(entry => (
+          <li key={JSON.stringify(entry.workspace)}>
             <button
               type="button"
               className="explorer-recent__folder"
-              title={folder.path}
-              onClick={() => void openFolder(folder.path)}
+              title={entry.detail}
+              onClick={() => void openRecentWorkspace(entry.workspace)}
             >
-              {folder.name}
+              {entry.name}
             </button>
           </li>
         ))}

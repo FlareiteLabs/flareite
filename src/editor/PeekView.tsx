@@ -17,7 +17,7 @@ import { peekLines, type PeekLines, type Position } from '../ipc/editor'
 import type { Reference } from '../ipc/lsp'
 import { iconThemeStore } from '../state/iconTheme'
 import { useStore } from '../state/store'
-import { workspaceStore } from '../state/workspace'
+import { workspaceFolderOf, workspaceStore } from '../state/workspace'
 import { themeKind } from '../themes/theme'
 import { highlighted } from './highlighted'
 import { columnAt, columnX } from './measure'
@@ -66,7 +66,10 @@ export function PeekView({ state, lineHeight, width, height, arrowLeft }: PeekVi
   const previewRef = useRef<HTMLDivElement>(null)
   const reference = referenceAt(state)
   const group = state.groups[state.selected.group]!
-  const { name, folder } = describePath(group.path, info?.root ?? null)
+  const { name, folder } = describePath(
+    group.path,
+    workspaceFolderOf(group.path, info)?.root ?? null,
+  )
 
   useLayoutEffect(() => {
     const target = state.focus === 'list' ? listRef : state.focus === 'preview' ? previewRef : null
@@ -513,7 +516,10 @@ function PeekList({
         }
         if (row.index === null) {
           const expanded = !state.collapsed.has(group.path)
-          const { name, folder } = describePath(group.path, info?.root ?? null)
+          const { name, folder } = describePath(
+            group.path,
+            workspaceFolderOf(group.path, info)?.root ?? null,
+          )
           const count = group.references.length
           return (
             <div

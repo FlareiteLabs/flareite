@@ -8,7 +8,13 @@ import { EXPLORER_TREE_ID, revealInExplorer } from '../panels/explorerState'
 import { iconThemeStore } from '../state/iconTheme'
 import { showView } from '../state/viewRequests'
 import { useStore } from '../state/store'
-import { foldersBetween, pathSeparator, workspaceStore } from '../state/workspace'
+import {
+  foldersBetween,
+  pathSeparator,
+  showsRoots,
+  workspaceFolderOf,
+  workspaceStore,
+} from '../state/workspace'
 import { themeKind } from '../themes/theme'
 import './Breadcrumbs.css'
 
@@ -22,7 +28,12 @@ export interface Crumb {
  * A document's breadcrumbs: its path within the workspace, else its full
  * path (which can't be revealed), else just its title.
  */
-export function crumbsFor(path: string | null, title: string, root: string | null): Crumb[] {
+export function crumbsFor(
+  path: string | null,
+  title: string,
+  root: string | null,
+  rootName: string | null = null,
+): Crumb[] {
   if (!path) {
     return [{ label: title, path: null }]
   }
@@ -30,7 +41,9 @@ export function crumbsFor(path: string | null, title: string, root: string | nul
   const name = (of: string) => of.slice(of.lastIndexOf(separator) + 1)
   const folders = root ? foldersBetween(root, path) : null
   if (folders) {
-    return [...folders, path].map(crumb => ({ label: name(crumb), path: crumb }))
+    // In a workspace, the folder the file is in comes first (ADR 0063).
+    const first = rootName === null ? [] : [{ label: rootName, path: null }]
+    return [...first, ...[...folders, path].map(crumb => ({ label: name(crumb), path: crumb }))]
   }
   return path
     .split(separator)
@@ -47,7 +60,13 @@ export function Breadcrumbs({ document }: { document: DocumentSummary }) {
   const iconTheme = useStore(iconThemeStore)
   const light = useStore(themeKind) === 'light'
   const listRef = useRef<HTMLOListElement>(null)
-  const crumbs = crumbsFor(document.path, document.title, info?.root ?? null)
+  const folder = document.path ? workspaceFolderOf(document.path, info) : null
+  const crumbs = crumbsFor(
+    document.path,
+    document.title,
+    folder?.root ?? null,
+    folder && showsRoots(info) ? folder.name : null,
+  )
 
   // Keep the file name in view when the path is wider than the editor.
   useLayoutEffect(() => {

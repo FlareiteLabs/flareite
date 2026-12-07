@@ -11,7 +11,7 @@
 import type { IBufferLine, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
 import { fileUrlPath, findLinks } from '../state/linkFinder'
 import { LINK_TOOLTIP, openLink, type Link } from '../state/links'
-import { workspaceStore } from '../state/workspace'
+import { workspaceRoots } from '../state/workspace'
 
 /** The folder a PowerShell prompt names (`PS C:\code> `), if `line` is one. */
 export function promptFolder(line: string): string | null {
@@ -83,8 +83,7 @@ export function linkProvider(terminal: Terminal, cwd: () => string | null): ILin
       // `row` counts from 1.
       const y = row - 1
       const text = lineText(terminal, y)
-      const root = workspaceStore.get().info?.root ?? null
-      const folders = [cwd(), promptAbove(terminal, y), root].filter(
+      const folders = [cwd(), promptAbove(terminal, y), ...workspaceRoots()].filter(
         (folder): folder is string => folder !== null,
       )
       void findLinks(text, folders).then(found => {

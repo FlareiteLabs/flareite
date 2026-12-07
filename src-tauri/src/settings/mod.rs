@@ -721,6 +721,24 @@ pub struct FrontendSettings {
   pub auto_save_delay: u32,
   pub open_web_links: String,
   pub open_file_links: String,
+  /// How files in workspace folders with settings of their own show
+  /// (ADR 0063).
+  pub folders: Vec<FolderEditorSettings>,
+}
+
+/// What a workspace folder's own settings change in how its files show.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderEditorSettings {
+  pub root: String,
+  pub tab_size: usize,
+  pub word_wrap: WordWrapSetting,
+  pub word_wrap_column: usize,
+  pub wrapping_indent: WrappingIndentSetting,
+  pub render_whitespace: RenderWhitespaceSetting,
+  pub render_indent_guides: bool,
+  pub rulers: Vec<u32>,
+  pub line_numbers: LineNumbersSetting,
 }
 
 impl Settings {
@@ -1014,18 +1032,32 @@ impl Settings {
       auto_save_delay: self.files.auto_save_delay,
       open_web_links: self.workbench.open_web_links.trim().to_owned(),
       open_file_links: self.workbench.open_file_links.trim().to_owned(),
+      folders: Vec::new(),
     }
   }
 }
 
 pub struct SettingsState {
   path: Option<PathBuf>,
-  /// The settings in effect: the user's, with the open folder's over them.
+  /// The settings in effect: the user's, with the open folder's (or
+  /// workspace's) over them.
   current: RwLock<Settings>,
   /// The user's settings, and their file's values.
   user: RwLock<(Settings, toml::Table)>,
-  /// The open folder's settings, if a folder is open.
+  /// The open folder's settings, or the workspace's (its file's
+  /// `[settings]`), if one is open.
   folder: RwLock<Option<folder::FolderSettings>>,
+  /// In a workspace of several folders, each folder's own `[editor]`
+  /// settings, and the settings in effect for its files (ADR 0063).
+  folders: RwLock<Vec<FolderLayer>>,
+}
+
+/// A folder of a workspace, and the settings for its files.
+#[derive(Debug, Clone)]
+pub struct FolderLayer {
+  pub folder: folder::FolderSettings,
+  /// `None` when its own settings don't change anything (or don't apply).
+  pub settings: Option<Settings>,
 }
 
 impl SettingsState {
@@ -1052,7 +1084,59 @@ impl SettingsState {
       current: RwLock::new(user.0.clone()),
       user: RwLock::new(user),
       folder: RwLock::new(None),
+      folders: RwLock::new(Vec::new()),
     }
+  }
+
+  /// The settings in effect for the file at `path`: its workspace folder's,
+  /// if that folder sets any of its own, else [`Self::get`]'s.
+  pub fn get_for(&self, path: Option<&Path>) -> Settings {
+    if let Some(path) = path {
+      let folders = self.folders.read().unwrap_or_else(PoisonError::into_inner);
+      if let Some(settings) = folders
+        .iter()
+        .filter(|layer| path.starts_with(&layer.folder.root))
+        .max_by_key(|layer| layer.folder.root.as_os_str().len())
+        .and_then(|layer| layer.settings.clone())
+      {
+        return settings;
+      }
+    }
+    self.get()
+  }
+
+  /// What the frontend applies: the settings in effect, and how files in
+  /// folders with settings of their own show.
+  pub fn frontend(&self) -> FrontendSettings {
+    let mut frontend = self.get().frontend();
+    frontend.folders = self
+      .folders()
+      .into_iter()
+      .filter_map(|layer| {
+        let editor = layer.settings?.editor;
+        Some(FolderEditorSettings {
+          root: layer.folder.root.display().to_string(),
+          tab_size: editor.tab_size,
+          word_wrap: editor.word_wrap,
+          word_wrap_column: editor.word_wrap_column,
+          wrapping_indent: editor.wrapping_indent,
+          render_whitespace: editor.render_whitespace,
+          render_indent_guides: editor.render_indent_guides,
+          rulers: editor.rulers,
+          line_numbers: editor.line_numbers,
+        })
+      })
+      .collect();
+    frontend
+  }
+
+  /// Each folder's own settings, in a workspace of several.
+  pub fn folders(&self) -> Vec<FolderLayer> {
+    self
+      .folders
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone()
   }
 
   /// The settings in effect.
@@ -1097,13 +1181,14 @@ impl SettingsState {
     self.path.as_deref()
   }
 
-  /// Makes `user` and `folder` the settings (each if given), and returns
-  /// the ones now in effect. A folder whose settings can't be laid over the
-  /// user's gets the reason as its error.
+  /// Makes `user`, `folder`, and `folders` the settings (each if given),
+  /// and returns the ones now in effect. A folder whose settings can't be
+  /// laid over the user's gets the reason as its error.
   fn replace(
     &self,
     user: Option<(Settings, toml::Table)>,
     folder: Option<Option<folder::FolderSettings>>,
+    folders: Option<Vec<folder::FolderSettings>>,
   ) -> Settings {
     let mut user_guard = self.user.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(user) = user {
@@ -1113,18 +1198,40 @@ impl SettingsState {
     if let Some(folder) = folder {
       *folder_guard = folder;
     }
-    let effective = match folder_guard.as_mut() {
+    let (effective, table) = match folder_guard.as_mut() {
       Some(folder) if folder.in_effect() && !folder.applied.is_empty() => {
-        match Settings::from_table(folder::merged(&user_guard.1, &folder.applied)) {
-          Ok(settings) => settings,
+        let table = folder::merged(&user_guard.1, &folder.applied);
+        match Settings::from_table(table.clone()) {
+          Ok(settings) => (settings, table),
           Err(error) => {
             folder.error = Some(error);
-            user_guard.0.clone()
+            (user_guard.0.clone(), user_guard.1.clone())
           }
         }
       }
-      _ => user_guard.0.clone(),
+      _ => (user_guard.0.clone(), user_guard.1.clone()),
     };
+    let mut folders_guard = self.folders.write().unwrap_or_else(PoisonError::into_inner);
+    // Each folder's are laid over the new settings again.
+    let folders =
+      folders.unwrap_or_else(|| folders_guard.drain(..).map(|layer| layer.folder).collect());
+    *folders_guard = folders
+      .into_iter()
+      .map(|mut folder| {
+        let settings = if folder.in_effect() && !folder.applied.is_empty() {
+          match Settings::from_table(folder::merged(&table, &folder.applied)) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+              folder.error = Some(error);
+              None
+            }
+          }
+        } else {
+          None
+        };
+        FolderLayer { folder, settings }
+      })
+      .collect();
     *self.current.write().unwrap_or_else(PoisonError::into_inner) = effective.clone();
     effective
   }
@@ -1165,28 +1272,78 @@ fn reload_and_announce(app: &AppHandle, announce: bool) -> Result<(), CommandErr
   })?;
   let table = text.parse().unwrap_or_default();
   let previous = state.get();
-  let settings = state.replace(Some((settings, table)), None);
+  let settings = state.replace(Some((settings, table)), None, None);
   apply(app, &previous, &settings, announce);
   tracing::info!("settings applied");
   Ok(())
 }
 
-/// Reads the open folder's settings again (after the folder, its trust, or
-/// its settings file changed) and applies the result. With `announce`, the
+/// What's open, as settings see it: the folder or workspace layer, and each
+/// folder's own layer in a workspace (ADR 0063).
+fn read_layers(app: &AppHandle) -> (Option<folder::FolderSettings>, Vec<folder::FolderSettings>) {
+  let workspace = app.state::<crate::workspace::WorkspaceState>();
+  let roots = workspace.roots();
+  let trusted = |root: &Path| crate::trust::trust_of(app, root) == crate::trust::Trust::Trusted;
+  match workspace.file() {
+    // A folder open on its own: its file applies to everything.
+    None => (
+      roots
+        .first()
+        .map(|root| folder::FolderSettings::read(root, trusted(root))),
+      Vec::new(),
+    ),
+    Some(file) => (
+      Some(folder::FolderSettings::read_workspace(
+        &file,
+        crate::trust::workspace_trusted(app),
+      )),
+      roots
+        .iter()
+        .map(|root| folder::FolderSettings::read(root, trusted(root)).editor_only())
+        .collect(),
+    ),
+  }
+}
+
+/// Reads the open folder's settings again (after what's open, its trust, or
+/// a settings file changed) and applies the result. With `announce`, the
 /// user is told, and an invalid file is an error.
 pub fn folder_changed(app: &AppHandle, announce: bool) -> Result<(), CommandError> {
+  folder_changed_for(app, announce, None)
+}
+
+/// [`folder_changed`], reporting on `saved` (a settings file just saved)
+/// rather than the folder's or workspace's file.
+fn folder_changed_for(
+  app: &AppHandle,
+  announce: bool,
+  saved: Option<&Path>,
+) -> Result<(), CommandError> {
   let state = app.state::<SettingsState>();
-  let root = app.state::<crate::workspace::WorkspaceState>().root();
-  let trusted = crate::trust::workspace_trusted(app);
-  let folder = root.map(|root| folder::FolderSettings::read(&root, trusted));
-  if state.folder() == folder && !announce {
+  let (folder, folders) = read_layers(app);
+  let unchanged = state.folder() == folder
+    && state
+      .folders()
+      .iter()
+      .map(|layer| &layer.folder)
+      .eq(folders.iter());
+  if unchanged && !announce {
     return Ok(());
   }
   let previous = state.get();
-  let settings = state.replace(None, Some(folder));
+  let settings = state.replace(None, Some(folder), Some(folders));
   apply(app, &previous, &settings, announce);
   crate::schemas::settings_changed(app);
-  match state.folder() {
+  let reported = match saved {
+    Some(saved) => state
+      .folders()
+      .into_iter()
+      .map(|layer| layer.folder)
+      .chain(state.folder())
+      .find(|folder| folder.path == saved),
+    None => state.folder(),
+  };
+  match reported {
     Some(folder) if announce && folder.exists => match folder.error {
       Some(error) => Err(CommandError::new(
         "invalidSettings",
@@ -1202,24 +1359,36 @@ pub fn folder_changed(app: &AppHandle, announce: bool) -> Result<(), CommandErro
   }
 }
 
-/// Applies a settings file that was saved: the user's, or the open
-/// folder's. Returns an error message for the user if it's invalid.
+/// Applies a settings file that was saved: the user's, a folder's, or the
+/// workspace's. Returns an error message for the user if it's invalid.
 pub fn saved(app: &AppHandle, path: &Path) -> Result<(), CommandError> {
   if is_settings_file(app, path) {
     return reload(app);
   }
+  if app
+    .state::<crate::workspace::WorkspaceState>()
+    .file()
+    .as_deref()
+    == Some(path)
+  {
+    // Its folders first, then its settings.
+    crate::workspace::file_changed(app, path);
+  }
   if is_folder_settings_file(app, path) {
-    return folder_changed(app, true);
+    return folder_changed_for(app, true, Some(path));
   }
   Ok(())
 }
 
-/// Whether `path` is the open folder's settings file.
+/// Whether `path` is an open folder's settings file, or the workspace's
+/// file.
 pub fn is_folder_settings_file(app: &AppHandle, path: &Path) -> bool {
-  app
-    .state::<crate::workspace::WorkspaceState>()
-    .root()
-    .is_some_and(|root| crate::paths::normalize(&folder::file_of(&root)) == path)
+  let workspace = app.state::<crate::workspace::WorkspaceState>();
+  workspace.file().as_deref() == Some(path)
+    || workspace
+      .roots()
+      .iter()
+      .any(|root| crate::paths::normalize(&folder::file_of(root)) == path)
 }
 
 fn apply(app: &AppHandle, previous: &Settings, settings: &Settings, announce: bool) {
@@ -1227,6 +1396,7 @@ fn apply(app: &AppHandle, previous: &Settings, settings: &Settings, announce: bo
     .state::<EditorState>()
     .lock()
     .set_config(settings.editor_config());
+  crate::editor::indentation::apply_folder_settings(app);
   if previous.files.exclude != settings.files.exclude {
     crate::workspace::exclusions_changed(app);
   }
@@ -1245,7 +1415,7 @@ fn apply(app: &AppHandle, previous: &Settings, settings: &Settings, announce: bo
   events::emit(
     app,
     AppEvent::SettingsChanged {
-      settings: settings.frontend(),
+      settings: app.state::<SettingsState>().frontend(),
       announce,
     },
   );
@@ -1261,7 +1431,7 @@ pub fn is_settings_file(app: &AppHandle, path: &Path) -> bool {
 
 #[tauri::command]
 pub fn settings_get(state: State<'_, SettingsState>) -> FrontendSettings {
-  state.get().frontend()
+  state.frontend()
 }
 
 /// Why the settings file isn't in effect, if it isn't: it can't be read, or
@@ -1395,8 +1565,12 @@ pub fn settings_set_icon_theme(app: AppHandle, icon_theme: String) -> Result<(),
 /// it's for) if needed.
 #[tauri::command]
 pub fn settings_folder_file(app: AppHandle) -> Result<String, CommandError> {
-  let root = app
-    .state::<crate::workspace::WorkspaceState>()
+  let workspace = app.state::<crate::workspace::WorkspaceState>();
+  // A workspace's settings are in its file (ADR 0063).
+  if let Some(file) = workspace.file() {
+    return Ok(file.display().to_string());
+  }
+  let root = workspace
     .root()
     .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
   let path = folder::file_of(&root);
@@ -1440,17 +1614,50 @@ fn edit_folder(
       format!("The folder's settings file is invalid: {error}"),
     )
   })?;
-  change(&mut document).map_err(|message| CommandError::new("invalidSettings", message))?;
+  let is_workspace = app
+    .state::<crate::workspace::WorkspaceState>()
+    .file()
+    .as_deref()
+    == Some(path.as_path());
+  if is_workspace {
+    // A workspace file's `[settings]` table, changed as a file of its own.
+    let table = match document.remove("settings") {
+      Some(toml_edit::Item::Table(table)) => table,
+      Some(_) => {
+        return Err(CommandError::new(
+          "invalidSettings",
+          "The workspace file's [settings] isn't a table.",
+        ));
+      }
+      None => toml_edit::Table::new(),
+    };
+    let mut settings = toml_edit::DocumentMut::from(table);
+    change(&mut settings).map_err(|message| CommandError::new("invalidSettings", message))?;
+    let mut table = settings.as_table().clone();
+    if !table.is_empty() {
+      table.set_implicit(true);
+      document.insert("settings", toml_edit::Item::Table(table));
+    }
+  } else {
+    change(&mut document).map_err(|message| CommandError::new("invalidSettings", message))?;
+  }
   let text = document.to_string();
-  let root = path
-    .parent()
-    .and_then(Path::parent)
-    .map(Path::to_path_buf)
-    .unwrap_or_default();
-  let mut checked = folder::FolderSettings::read(&root, true);
-  checked.exists = true;
-  checked.load(&text);
-  if let Some(error) = checked.error {
+  let error = if is_workspace {
+    let mut checked = folder::FolderSettings::read_workspace(&path, true);
+    checked.load_workspace(&text);
+    checked.error
+  } else {
+    let root = path
+      .parent()
+      .and_then(Path::parent)
+      .map(Path::to_path_buf)
+      .unwrap_or_default();
+    let mut checked = folder::FolderSettings::read(&root, true);
+    checked.exists = true;
+    checked.load(&text);
+    checked.error
+  };
+  if let Some(error) = error {
     return Err(CommandError::new(
       "invalidSettings",
       format!("Folder settings not changed: {error}"),
@@ -1669,11 +1876,16 @@ pub async fn settings_schema(
           Some("Only your own settings can change this; the folder's value is ignored.".into());
       }
     }
+    let workspace_name = crate::workspace::info(&app)
+      .filter(|info| info.workspace)
+      .map(|info| info.name);
     let folder = folder.map(|folder| FolderDto {
-      name: folder.root.file_name().map_or_else(
-        || folder.root.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-      ),
+      name: workspace_name.unwrap_or_else(|| {
+        folder.root.file_name().map_or_else(
+          || folder.root.display().to_string(),
+          |name| name.to_string_lossy().into_owned(),
+        )
+      }),
       file: folder.path.display().to_string(),
       exists: folder.exists,
       trusted: folder.trusted,

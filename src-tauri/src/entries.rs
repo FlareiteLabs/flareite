@@ -38,26 +38,29 @@ pub struct RenamedDto {
   pub directories: Vec<String>,
 }
 
-fn root(app: &AppHandle) -> Result<PathBuf, CommandError> {
-  app
-    .state::<WorkspaceState>()
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))
+/// The open folders (ADR 0063).
+fn root(app: &AppHandle) -> Result<Vec<PathBuf>, CommandError> {
+  let roots = app.state::<WorkspaceState>().roots();
+  if roots.is_empty() {
+    return Err(CommandError::new("noWorkspace", "No folder is open."));
+  }
+  Ok(roots)
 }
 
-/// `path` if it's in the open folder: inside it, or (with `root_allowed`)
-/// the folder itself.
-fn inside(root: &Path, path: &str, root_allowed: bool) -> Result<PathBuf, CommandError> {
+/// `path` if it's in one of the open folders: inside it, or (with
+/// `root_allowed`) the folder itself.
+fn inside(roots: &[PathBuf], path: &str, root_allowed: bool) -> Result<PathBuf, CommandError> {
   let path = PathBuf::from(path);
   let plain = path
     .components()
     .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
-  if plain && path.starts_with(root) && (root_allowed || path != root) {
+  let is_root = roots.contains(&path);
+  if plain && roots.iter().any(|root| path.starts_with(root)) && (root_allowed || !is_root) {
     Ok(path)
   } else {
     Err(CommandError::new(
       "outsideWorkspace",
-      "Only files and folders in the open folder can be changed.",
+      "Only files and folders in the open folders can be changed.",
     ))
   }
 }
@@ -318,9 +321,12 @@ mod tests {
     let root = std::env::temp_dir().join("flareite-root");
     let at = |path: PathBuf| path.display().to_string();
     let file = root.join("src").join("a.rs");
-    assert_eq!(inside(&root, &at(file.clone()), false).ok(), Some(file));
-    assert!(inside(&root, &at(root.clone()), false).is_err());
-    assert!(inside(&root, &at(root.clone()), true).is_ok());
+    assert_eq!(
+      inside(std::slice::from_ref(&root), &at(file.clone()), false).ok(),
+      Some(file)
+    );
+    assert!(inside(std::slice::from_ref(&root), &at(root.clone()), false).is_err());
+    assert!(inside(std::slice::from_ref(&root), &at(root.clone()), true).is_ok());
     for outside in [
       root.join("..").join("x"),
       root.join("src").join("..").join("..").join("x"),
@@ -328,7 +334,7 @@ mod tests {
       PathBuf::from("src"),
     ] {
       assert!(
-        inside(&root, &at(outside.clone()), true).is_err(),
+        inside(std::slice::from_ref(&root), &at(outside.clone()), true).is_err(),
         "{}",
         outside.display()
       );

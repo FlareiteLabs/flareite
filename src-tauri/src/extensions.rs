@@ -195,12 +195,31 @@ impl Embedder for AppEmbedder {
   }
 
   fn open_folder(&self) -> Option<OpenFolder> {
-    let root = self.app.state::<WorkspaceState>().root()?;
-    Some(OpenFolder {
-      trusted: crate::trust::trust_of(&self.app, &root) == crate::trust::Trust::Trusted,
-      root,
-      exclude: self.app.state::<SettingsState>().get().exclude_filter(),
-    })
+    self.open_folders().into_iter().next()
+  }
+
+  fn open_folders(&self) -> Vec<OpenFolder> {
+    let Some(info) = crate::workspace::info(&self.app) else {
+      return Vec::new();
+    };
+    let exclude = self.app.state::<SettingsState>().get().exclude_filter();
+    info
+      .folders
+      .into_iter()
+      .map(|folder| OpenFolder {
+        trusted: folder.trust == crate::trust::Trust::Trusted,
+        root: PathBuf::from(folder.root),
+        name: folder.name,
+        exclude: exclude.clone(),
+      })
+      .collect()
+  }
+
+  fn workspace_key(&self) -> Option<PathBuf> {
+    // A folder's storage is kept by its path, as before workspaces (ADR
+    // 0063); a workspace's by its file (where an untitled one is kept, too).
+    let workspace = self.app.state::<WorkspaceState>();
+    workspace.file().or_else(|| workspace.root())
   }
 
   fn save(&self, document: DocumentId) -> Result<(), String> {

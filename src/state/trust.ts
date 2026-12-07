@@ -1,9 +1,10 @@
 /**
- * Workspace Trust: asking whether the user trusts the open folder's files.
- * Until they do, language servers and the programs extensions run don't
- * start for it. The dialog opens the first time a folder the user hasn't
- * decided about opens (once a session), when an extension asks, and from
- * the status bar's Restricted Mode item or Manage Workspace Trust.
+ * Workspace Trust: asking whether the user trusts the open folders' files,
+ * each on its own (ADR 0063). Until they do, language servers and the
+ * programs extensions run don't start for a folder. The dialog opens the
+ * first time a folder the user hasn't decided about opens (once a
+ * session), listing every such folder, when an extension asks, and from the
+ * status bar's Restricted Mode item or Manage Workspace Trust.
  */
 import { setWorkspaceTrust } from '../ipc/workspace'
 import { extensionsStore } from './extensions'
@@ -43,21 +44,31 @@ export function closeTrustPrompt(): void {
   trustPrompt.set(null)
 }
 
-/** Trusts the open folder (or, with `parent`, the folder it's in), or doesn't. */
-export async function decideTrust(trusted: boolean, parent = false): Promise<void> {
+/**
+ * Trusts open folders (`folders`, or all of them; with `parent`, the
+ * folders they're in), or doesn't.
+ */
+export async function decideTrust(
+  trusted: boolean,
+  parent = false,
+  folders?: readonly string[],
+): Promise<void> {
   closeTrustPrompt()
   try {
-    await setWorkspaceTrust(trusted, parent)
+    await setWorkspaceTrust(trusted, parent, folders)
   } catch (error) {
     reportError(trusted ? 'Trusting the folder' : 'Restricting the folder', error)
   }
 }
 
-// Asks about a folder the user hasn't decided about when it opens.
+// Asks about folders the user hasn't decided about when they open.
 workspaceStore.subscribe(() => {
   const { info } = workspaceStore.get()
-  if (info?.trust === 'unknown' && !asked.has(info.root)) {
-    asked.add(info.root)
+  const undecided = (info?.folders ?? []).filter(
+    folder => folder.trust === 'unknown' && !asked.has(folder.root),
+  )
+  if (undecided.length > 0) {
+    undecided.forEach(folder => asked.add(folder.root))
     promptForTrust()
   } else if (!info) {
     closeTrustPrompt()

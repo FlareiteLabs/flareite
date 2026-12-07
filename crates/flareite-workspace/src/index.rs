@@ -132,14 +132,29 @@ impl FileIndex {
   /// Fuzzy-matches `query` against the indexed paths. Returns the best
   /// `limit` matches, best first. An empty query returns the first files.
   pub fn query(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+    self
+      .query_scored(query, limit)
+      .into_iter()
+      .map(|(_, found)| found)
+      .collect()
+  }
+
+  /// [`Self::query`] with each match's score (higher is better; 0 for an
+  /// empty query), to merge several indexes' matches.
+  pub fn query_scored(&self, query: &str, limit: usize) -> Vec<(u32, FileMatch)> {
     if query.trim().is_empty() {
       return self
         .files
         .iter()
         .take(limit)
-        .map(|relative| FileMatch {
-          relative: relative.clone(),
-          indices: Vec::new(),
+        .map(|relative| {
+          (
+            0,
+            FileMatch {
+              relative: relative.clone(),
+              indices: Vec::new(),
+            },
+          )
         })
         .collect();
     }
@@ -158,7 +173,7 @@ impl FileIndex {
     scored
       .into_iter()
       .take(limit)
-      .map(|(_, relative)| {
+      .map(|(score, relative)| {
         let mut indices = Vec::new();
         pattern.indices(
           Utf32Str::new(relative, &mut buffer),
@@ -167,10 +182,13 @@ impl FileIndex {
         );
         indices.sort_unstable();
         indices.dedup();
-        FileMatch {
-          relative: relative.clone(),
-          indices: char_to_utf16_indices(relative, &indices),
-        }
+        (
+          score,
+          FileMatch {
+            relative: relative.clone(),
+            indices: char_to_utf16_indices(relative, &indices),
+          },
+        )
       })
       .collect()
   }

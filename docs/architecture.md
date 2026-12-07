@@ -324,9 +324,10 @@ timestamp granularity and with the same length isn't detected.
   changes, or its file is saved or changed on disk. The settings editor's Workspace tab is
   `settings_schema`/`settings_set` with `scope: "workspace"`
   ([ADR 0041](adr/0041-schemas-and-folder-settings.md)).
-- **`state.json`** in the local data directory holds the open folder, the folders opened
-  recently, files' folded regions, and what applies whichever folder is open (zoom, the minimap).
-  Each folder has a **session** of its own, `sessions/<hash of its path>.json` (no folder open is
+- **`state.json`** in the local data directory holds what's open (a folder, or a workspace of
+  folders, [ADR 0063](adr/0063-workspaces-of-several-folders.md)), what was opened recently,
+  files' folded regions, and what applies whichever folder is open (zoom, the minimap).
+  Each folder or workspace has a **session** of its own, `sessions/<key>.json` (nothing open is
   `sessions/no-folder.json`): its open files, the active file, and the frontend's layout (the
   dock's tree, with its documents, terminals, layout tabs, and windows, and the expanded folders)
   ([ADR 0062](adr/0062-a-layout-for-each-folder.md)). Both are written atomically on every
@@ -336,6 +337,14 @@ timestamp granularity and with the same length isn't detected.
   across a normal close, so closing still asks about them.
   It also records when Flareite last looked for an update of itself, and why an update failed to
   install, to report once.
+- **Workspaces** (`workspace_file.rs`, `workspace.rs`): a `.flareite-workspace` file (TOML)
+  names the folders opened together and holds `[settings]` for all of them; an untitled one is
+  kept in the local data directory (`workspaces/`) until saved. Each folder has its own index and
+  watcher; Go to File merges their matches, and search goes through each. Trust and language
+  server roots are per folder. The workspace file's settings apply over the user's, and each
+  folder's own settings file sets `[editor]` for its files (`SettingsState::get_for`). Adding and
+  removing folders happens in place; a folder open on its own becomes an untitled workspace,
+  taking its session along.
 - **Switching folders** (`workspace_switch`): the frontend saves the layout, the backend asks
   about unsaved changes, switches to the other folder's session (or a new one, which keeps the
   arrangement of views without tabs), puts the open folder's tabs away (documents closed,

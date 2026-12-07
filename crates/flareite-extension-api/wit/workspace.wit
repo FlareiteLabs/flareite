@@ -1,11 +1,13 @@
-package flareite:extension@2.5.0;
+package flareite:extension@2.6.0;
 
-/// The folder open in the editor, whether the user trusts it, and changes
-/// to files on disk.
+/// The folders open in the editor, whether the user trusts them, and
+/// changes to files on disk.
 ///
-/// With `folder-changed` in the manifest's `events`, the extension hears
-/// when the open folder changes (opened, closed, or another one opened) or
-/// the user changes whether they trust it.
+/// A folder opens on its own, or with others as a workspace (2.6). With
+/// `folder-changed` in the manifest's `events`, the extension hears when
+/// what's open changes (opened, closed, another one opened, or a folder
+/// added to or taken out of the workspace) or the user changes whether
+/// they trust a folder.
 interface workspace {
   use files.{file-error};
 
@@ -19,21 +21,39 @@ interface workspace {
     trusted: bool,
   }
 
-  /// The open folder, if any. Needs no permission.
+  /// The open folder, if any: a workspace's first. Needs no permission.
   folder: func() -> option<folder-info>;
 
-  /// Asks the user whether they trust the open folder, if they haven't
-  /// trusted it. Their answer is a `folder-changed` event.
+  /// A folder open in the editor (2.6).
+  record workspace-folder {
+    /// Absolute.
+    path: string,
+    /// What the explorer calls it: its folder's name, or the name the
+    /// workspace gives it.
+    name: string,
+    /// Whether the user trusts its files. Programs run in it only then
+    /// (`processes` checks the folder holding a program's cwd).
+    trusted: bool,
+  }
+
+  /// Every open folder, in order (2.6): one for a folder open on its own,
+  /// a workspace's folders, none with nothing open. `folder` is the first.
+  /// The `files` interface and `watch` take paths in any of them. Needs no
+  /// permission.
+  folders: func() -> list<workspace-folder>;
+
+  /// Asks the user whether they trust the open folders, if they haven't
+  /// trusted them all. Their answer is a `folder-changed` event.
   request-trust: func();
 
   /// Opens a file in the editor, as if the user opened it, and shows it.
   /// Needs no permission.
   open-file: func(path: string) -> result<_, file-error>;
 
-  /// Opens a file in the open folder with the system's default app for
+  /// Opens a file in an open folder with the system's default app for
   /// its kind, such as a built place in Roblox Studio. Needs the
-  /// `processes` permission (`permission-denied` otherwise) and a trusted
-  /// folder; programs and scripts (`.exe`, `.bat`, `.sh`, executable
+  /// `processes` permission (`permission-denied` otherwise) and that the
+  /// folder is trusted; programs and scripts (`.exe`, `.bat`, `.sh`, executable
   /// files, ...) aren't opened.
   open-externally: func(path: string) -> result<_, file-error>;
 
@@ -54,15 +74,15 @@ interface workspace {
   /// it as a `files-changed` event. Changes that arrive while the
   /// extension is busy are merged into one event.
   ///
-  /// A path inside the open folder needs `files-read`, and is watched only
-  /// while that folder is open, `.git` included. A path outside it needs
+  /// A path inside an open folder needs `files-read`, and is watched only
+  /// while that folder is open, `.git` included. A path outside them needs
   /// `processes` (which can read it anyway). At most 32 watches.
   watch: func(path: string) -> result<u64, file-error>;
 
   /// Stops a watch. Watches also stop when the extension does.
   unwatch: func(watch: u64);
 
-  /// Opens a folder in the editor in place of the open one, as if the user
+  /// Opens a folder in the editor in place of what's open, as if the user
   /// chose it (they're asked whether to trust it, as usual).
   open-folder: func(path: string) -> result<_, file-error>;
 }

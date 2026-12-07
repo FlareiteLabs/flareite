@@ -723,7 +723,7 @@ describe('dock', () => {
     await dock.openDroppedFiles(['/elsewhere/a.txt'], ['/p/one', '/p/two'], null)
     expect(workspaceIpc.switchWorkspace).toHaveBeenCalledTimes(1)
     expect(workspaceIpc.switchWorkspace).toHaveBeenCalledWith(
-      { kind: 'folder', path: '/p/one' },
+      { kind: 'path', path: '/p/one' },
       expect.objectContaining({ expanded: [] }),
       ['/elsewhere/a.txt'],
     )

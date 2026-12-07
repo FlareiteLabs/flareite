@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo, workspaceInfo } from '../test/workspace'
 import type { DirectoryEntry } from '../ipc/workspace'
 import { dragFilesTo, pressToDrag } from '../test/drag'
 
@@ -16,7 +17,9 @@ vi.mock('../ipc/workspace', () => ({
   writeClipboardText: vi.fn(),
   getWorkspace: vi.fn(),
   switchWorkspace: vi.fn(async () => false),
-  recentFolders: vi.fn(async () => []),
+  recentWorkspaces: vi.fn(async () => []),
+  addWorkspaceFolders: vi.fn(async () => null),
+  removeWorkspaceFolder: vi.fn(),
 }))
 vi.mock('../ipc/editor', () => ({ openDocument: vi.fn() }))
 
@@ -123,27 +126,75 @@ describe('ExplorerPanel', () => {
         <ExplorerPanel />
       </>,
     )
-    await act(async () => setWorkspace({ root: '/w', name: 'w', trust: 'trusted' }))
+    await act(async () => setWorkspace(folderInfo('/w')))
     return screen.getByRole('tree', { name: 'w' })
   }
 
   it('offers to open a folder when none is open, or a recent one', async () => {
-    vi.mocked(ipc.recentFolders).mockResolvedValue([
-      { path: '/projects/one', name: 'one' },
-      { path: '/projects/two', name: 'two' },
+    vi.mocked(ipc.recentWorkspaces).mockResolvedValue([
+      {
+        workspace: { kind: 'folder', path: '/projects/one' },
+        name: 'one',
+        detail: '/projects/one',
+      },
+      {
+        workspace: { kind: 'file', path: '/projects/all.flareite-workspace' },
+        name: 'all (Workspace)',
+        detail: '/projects/all.flareite-workspace',
+      },
     ])
     render(<ExplorerPanel />)
     act(() => setWorkspace(null))
     expect(screen.getByRole('button', { name: 'Open Folder…' })).toBeInTheDocument()
     const recent = await screen.findByRole('region', { name: 'Recent' })
-    fireEvent.click(within(recent).getByRole('button', { name: 'two' }))
+    fireEvent.click(within(recent).getByRole('button', { name: 'all (Workspace)' }))
     await waitFor(() =>
       expect(ipc.switchWorkspace).toHaveBeenCalledWith(
-        { kind: 'folder', path: '/projects/two' },
+        {
+          kind: 'workspace',
+          workspace: { kind: 'file', path: '/projects/all.flareite-workspace' },
+        },
         expect.any(Object),
         [],
       ),
     )
+  })
+
+  it("shows a workspace's folders as rows of their own, each with its own menu", async () => {
+    listings['/a'] = [entry('/a/one.txt')]
+    listings['/b'] = [entry('/b/two.txt')]
+    render(<ExplorerPanel />)
+    await act(async () => setWorkspace(workspaceInfo(['/a', '/b'])))
+    const tree = screen.getByRole('tree')
+    await waitFor(() =>
+      expect(
+        within(tree)
+          .getAllByRole('treeitem')
+          .map(item => item.textContent),
+      ).toEqual(['▾a', 'one.txt', '▾b', 'two.txt']),
+    )
+    const [, , second] = within(tree).getAllByRole('treeitem')
+    expect(second).toHaveAttribute('aria-level', '1')
+    expect(within(tree).getByText('two.txt').closest('li')).toHaveAttribute('aria-level', '2')
+
+    // A folder's row collapses, and keeps its place.
+    fireEvent.click(second!)
+    expect(
+      within(tree)
+        .getAllByRole('treeitem')
+        .map(item => item.textContent),
+    ).toEqual(['▾a', 'one.txt', '▸b'])
+    expect(layoutStore.get().collapsedRoots).toEqual(['/b'])
+
+    // Its menu takes it out of the workspace, not deleting it.
+    fireEvent.contextMenu(second!)
+    const menu = contextMenuStore.get()
+    const labels = menu?.entries.flatMap(item => (item ? [item.label] : []))
+    expect(labels).toContain('Remove Folder from Workspace')
+    expect(labels).not.toContain('Delete')
+    vi.mocked(ipc.removeWorkspaceFolder).mockResolvedValue(workspaceInfo(['/a']))
+    menu?.entries.find(item => item?.label === 'Remove Folder from Workspace')?.run()
+    await waitFor(() => expect(ipc.removeWorkspaceFolder).toHaveBeenCalledWith('/b'))
   })
 
   it('lists the root and marks ignored entries', async () => {
@@ -512,6 +563,10 @@ describe('ExplorerPanel', () => {
       'Open Containing Folder',
       null,
       'Paste',
+      null,
+      'Copy Path',
+      null,
+      'Add Folder to Workspace…',
     ])
     await act(async () => menu?.entries[0]?.run())
 

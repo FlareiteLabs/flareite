@@ -494,21 +494,27 @@ A command has 10 s, so a command that works through many files should do little 
 
 ### The open folder and trust
 
-The `workspace` interface tells an extension about the open folder:
+The `workspace` interface tells an extension about the open folders. A folder opens on its
+own, or with others as a **workspace** ([ADR 0063](adr/0063-workspaces-of-several-folders.md)):
+a `.flareite-workspace` file naming its folders, or one not saved yet.
 
-- `folder()` returns its path and whether the user trusts it, or `none`. It needs no permission.
-- `events = ["folder-changed"]` in the manifest sends a `folder-changed` event when the open
-  folder changes (opened, closed, or another one opened) or the user changes whether they trust
-  it. It comes only while the extension is running; an extension started later reads `folder()`
-  in `activate`.
-- `request-trust()` asks the user to trust the folder, naming the extension. Call it when the
-  user does something that needs trust, not on its own: the user is asked when the folder opens
-  anyway.
+- `folders()` (2.6) returns every open folder in order, with its name and whether the user
+  trusts it: one for a folder open on its own, none with nothing open. Work per folder: a
+  repository, a Cargo workspace, or a Rojo project in each. It needs no permission.
+- `folder()` returns the first folder's path and whether the user trusts it, or `none`.
+  Extensions built before 2.6 see only that folder.
+- `events = ["folder-changed"]` in the manifest sends a `folder-changed` event when what's open
+  changes (opened, closed, another one opened, a folder added to the workspace or taken out of
+  it) or the user changes whether they trust a folder. It comes only while the extension is
+  running; an extension started later reads `folders()` in `activate`.
+- `request-trust()` asks the user to trust the folders they haven't, naming the extension. Call
+  it when the user does something that needs trust, not on its own: the user is asked when a
+  folder opens anyway.
 - `open-file(path)` opens a file in the editor and shows it, as if the user opened it
   (in its viewer, if one is the default for it). It needs no permission.
-- `open-folder(path)` opens a folder in place of the open one, as if the user chose
+- `open-folder(path)` opens a folder in place of what's open, as if the user chose
   it: they're asked whether to trust it as usual. Git opens a repository it cloned this way.
-- `open-externally(path)` opens a file in the open folder with the system's default
+- `open-externally(path)` opens a file in an open folder with the system's default
   app for its kind, as Rojo opens a place it built in Roblox Studio. It needs the `processes`
   permission and a trusted folder, as running a program does, and refuses programs and scripts
   (`.exe`, `.bat`, `.ps1`, `.sh`, `.app`, shortcuts, and on Unix executable files), which
@@ -2540,7 +2546,7 @@ message saying so. Rust on `wasm32-unknown-unknown` is the supported path for no
 
 ## Versioning
 
-The WIT package is versioned: `flareite:extension@2.5.0`, `api_version = "2"`. Its history is in
+The WIT package is versioned: `flareite:extension@2.6.0`, `api_version = "2"`. Its history is in
 the API's [CHANGELOG](../crates/flareite-extension-api/CHANGELOG.md).
 
 - **Additions** arrive as minor versions of the package (2.1, 2.2, ...), and Wasmtime links

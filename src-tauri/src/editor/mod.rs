@@ -194,6 +194,12 @@ pub fn open_startup_files(app: &AppHandle, files: Vec<PathBuf>, crashed: Option<
         task_app
           .state::<Perf>()
           .record("document.load", started.elapsed());
+        // Indented as a file opened later would be: its `.editorconfig`,
+        // its folder's settings (ADR 0063).
+        let config = flareite_workspace::editorconfig_for(&path);
+        let settings = task_app
+          .state::<crate::settings::SettingsState>()
+          .get_for(Some(&path));
         let summary = {
           let state = task_app.state::<EditorState>();
           let mut editor = state.lock();
@@ -201,6 +207,14 @@ pub fn open_startup_files(app: &AppHandle, files: Vec<PathBuf>, crashed: Option<
             continue;
           }
           let id = editor.open(path.clone(), loaded);
+          let language_spaces = editor.document(id).ok().and_then(|document| {
+            task_app
+              .state::<crate::languages::LanguagesState>()
+              .insert_spaces_for(document)
+          });
+          if let Ok(document) = editor.document_mut(id) {
+            indentation::on_open(document, &config, &settings.editor, language_spaces);
+          }
           tracing::info!(document = %id, path = %path.display(), "opened file at startup");
           editor.document(id).ok().map(|document| {
             fold_memory::recall(&task_app, document);

@@ -38,7 +38,7 @@ import {
 import { ChangePeek, changePeekLines } from './ChangePeek'
 import { CommandError } from '../ipc'
 import * as lsp from '../ipc/lsp'
-import { appearance } from '../state/appearance'
+import { useDocumentAppearance } from '../state/appearance'
 import {
   clearPendingSelection,
   documentsStore,
@@ -130,7 +130,7 @@ import { guideColumns, guideStyle, selectedOnLine, whitespaceOverlays } from './
 import { highlighted } from './highlighted'
 import { LINK_CLASS, type TextOverlay } from './segments'
 import { findCandidates, folderOf, resolvePath, type Candidate } from '../state/linkFinder'
-import { workspaceStore } from '../state/workspace'
+import { workspaceRoots } from '../state/workspace'
 import { isNode, onEveryWindow, ownerWindow, resizeObserverFor } from '../app/windows'
 import { openLink } from '../state/links'
 import { EditorSession, ipcTransport, type EditorTransport } from './session'
@@ -459,7 +459,8 @@ export function EditorView({
   const controllerRef = useRef<EditorController | null>(null)
   const isActive = useStore(activeEditor) === controllerRef.current
 
-  const settings = useStore(appearance)
+  // As the file's workspace folder says, if it has settings of its own (ADR 0063).
+  const settings = useDocumentAppearance(documentId)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const { lineHeight } = settings
@@ -1921,8 +1922,9 @@ export function EditorView({
   /** Where relative paths in the text are looked for: the document's folder, then the open folder. */
   const linkFolders = (): string[] => {
     const path = documentPath()
-    const root = workspaceStore.get().info?.root ?? null
-    return [path && folderOf(path), root].filter((folder): folder is string => !!folder)
+    return [path && folderOf(path), ...workspaceRoots()].filter(
+      (folder): folder is string => !!folder,
+    )
   }
 
   /** The word under a point of the text, if any. */

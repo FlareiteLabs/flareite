@@ -343,7 +343,7 @@ impl LspState {
   ) -> Option<Wanted> {
     // Servers build and run the project's code; trusting the folder
     // restarts them all.
-    if !crate::trust::workspace_trusted(app) {
+    if !crate::trust::trusted_for(app, path) {
       return None;
     }
     let languages = app.state::<LanguagesState>();
@@ -357,7 +357,8 @@ impl LspState {
       .iter()
       .find(|config| config.languages.iter().any(|id| id == language.id()))?
       .clone();
-    let workspace = app.state::<WorkspaceState>().root();
+    // The open folder it's in (ADR 0063), else where its markers are.
+    let workspace = app.state::<WorkspaceState>().root_of(path);
     let root = find_root(path, &config.root_markers, workspace.as_deref());
     Some(Wanted {
       key: ServerKey {

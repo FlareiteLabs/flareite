@@ -1397,11 +1397,12 @@ impl ApiContext {
   fn scope(&self, scope: StorageScope) -> Result<Option<crate::storage::Scope>, ApiError> {
     Ok(match scope {
       StorageScope::Global => Some(crate::storage::Scope::Global),
+      // The folder open on its own, or the workspace (ADR 0063).
       StorageScope::Workspace => self
         .shared()?
         .embedder
-        .open_folder()
-        .map(|folder| crate::storage::Scope::Workspace(folder.root)),
+        .workspace_key()
+        .map(crate::storage::Scope::Workspace),
     })
   }
 }

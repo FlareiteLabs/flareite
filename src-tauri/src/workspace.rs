@@ -1,6 +1,8 @@
-//! The open workspace folder: explorer listings, creating files and folders
-//! (the explorer's other changes are in `entries`), the Go to File index,
-//! find in files, and reacting to changes on disk.
+//! What's open in the workbench: a folder, or a workspace of folders (ADR
+//! 0063), with explorer listings, creating files and folders (the
+//! explorer's other changes are in `entries`), the Go to File index, find in
+//! files, and reacting to changes on disk. Each folder (a "root") has an
+//! index and a watcher of its own.
 //!
 //! Indexing and searching run on background threads and can be cancelled;
 //! the editor stays responsive while they run. File-change notifications
@@ -27,38 +29,96 @@ use crate::editor::EditorState;
 use crate::editor::protocol::{DocumentSummary, SearchQueryDto};
 use crate::entries::entry_error;
 use crate::error::CommandError;
-use crate::events::{self, AppEvent, WorkspaceInfo};
+use crate::events::{self, AppEvent, FolderInfo, WorkspaceInfo};
 use crate::extensions::ExtensionsState;
 use crate::lsp::LspState;
 use crate::perf::Perf;
 use crate::settings::SettingsState;
+use crate::trust::Trust;
 use crate::ui_state::UiStateStore;
+use crate::workspace_file::{self as file, WorkspaceFolder, WorkspaceId};
 use crate::{dialogs, paths, trust};
 
 /// Most Go to File results returned.
 const MAX_FILE_RESULTS: usize = 100;
+/// What an untitled workspace is called.
+const UNTITLED: &str = "Untitled (Workspace)";
 
-struct Active {
-  root: PathBuf,
+/// One folder of what's open.
+struct Root {
+  path: PathBuf,
   name: String,
   index: Arc<RwLock<FileIndex>>,
   indexing: Arc<AtomicBool>,
-  /// Set to stop this workspace's background work when it is replaced.
+  /// Set to stop its background work when it goes.
   cancel: Arc<AtomicBool>,
   _watcher: Option<WorkspaceWatcher>,
 }
 
-impl Active {
-  fn info(&self, app: &AppHandle) -> WorkspaceInfo {
-    WorkspaceInfo {
-      root: self.root.display().to_string(),
-      name: self.name.clone(),
-      trust: trust::trust_of(app, &self.root),
-    }
+impl Root {
+  fn stop(&self) {
+    self.cancel.store(true, Ordering::Relaxed);
   }
 }
 
-/// The open folder, and whether the user trusts it.
+struct Active {
+  id: WorkspaceId,
+  name: String,
+  /// A workspace's file (where an untitled one is kept, too).
+  file: Option<PathBuf>,
+  /// Never empty.
+  roots: Vec<Root>,
+}
+
+impl Active {
+  fn info(&self, app: &AppHandle) -> WorkspaceInfo {
+    let folders: Vec<FolderInfo> = self
+      .roots
+      .iter()
+      .map(|root| FolderInfo {
+        root: root.path.display().to_string(),
+        name: root.name.clone(),
+        trust: trust::trust_of(app, &root.path),
+      })
+      .collect();
+    let trust = combined_trust(folders.iter().map(|folder| folder.trust));
+    WorkspaceInfo {
+      root: folders
+        .first()
+        .map(|folder| folder.root.clone())
+        .unwrap_or_default(),
+      name: self.name.clone(),
+      trust,
+      file: match &self.id {
+        WorkspaceId::File { path } => Some(path.display().to_string()),
+        _ => None,
+      },
+      untitled: matches!(self.id, WorkspaceId::Untitled { .. }),
+      workspace: !matches!(self.id, WorkspaceId::Folder { .. }),
+      folders,
+    }
+  }
+
+  /// The innermost root holding `path`.
+  fn root_of(&self, path: &Path) -> Option<&Root> {
+    self
+      .roots
+      .iter()
+      .filter(|root| path.starts_with(&root.path))
+      .max_by_key(|root| root.path.as_os_str().len())
+  }
+}
+
+/// Every folder trusted is trusted; any undecided is undecided; else not.
+fn combined_trust(trusts: impl Iterator<Item = Trust>) -> Trust {
+  trusts.fold(Trust::Trusted, |all, one| match (all, one) {
+    (Trust::Unknown, _) | (_, Trust::Unknown) => Trust::Unknown,
+    (Trust::Untrusted, _) | (_, Trust::Untrusted) => Trust::Untrusted,
+    _ => Trust::Trusted,
+  })
+}
+
+/// What's open, and whether the user trusts its folders.
 pub fn info(app: &AppHandle) -> Option<WorkspaceInfo> {
   app
     .state::<WorkspaceState>()
@@ -79,60 +139,177 @@ impl WorkspaceState {
     self.active.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
+  /// The first folder, if anything is open.
   pub(crate) fn root(&self) -> Option<PathBuf> {
-    self.lock().as_ref().map(|active| active.root.clone())
+    self
+      .lock()
+      .as_ref()
+      .and_then(|active| active.roots.first().map(|root| root.path.clone()))
+  }
+
+  /// Every folder, in order.
+  pub(crate) fn roots(&self) -> Vec<PathBuf> {
+    self.lock().as_ref().map_or_else(Vec::new, |active| {
+      active.roots.iter().map(|root| root.path.clone()).collect()
+    })
+  }
+
+  /// The innermost folder holding `path`, if one does.
+  pub(crate) fn root_of(&self, path: &Path) -> Option<PathBuf> {
+    self
+      .lock()
+      .as_ref()
+      .and_then(|active| active.root_of(path).map(|root| root.path.clone()))
+  }
+
+  /// What's open.
+  pub(crate) fn id(&self) -> Option<WorkspaceId> {
+    self.lock().as_ref().map(|active| active.id.clone())
+  }
+
+  /// The open workspace's file (an untitled one's too).
+  pub(crate) fn file(&self) -> Option<PathBuf> {
+    self.lock().as_ref().and_then(|active| active.file.clone())
   }
 }
 
-/// Opens `path` as the workspace, replacing any previous one.
-pub fn open(app: &AppHandle, path: &Path) -> Result<WorkspaceInfo, CommandError> {
-  let root = paths::normalize(path);
-  if !root.is_dir() {
+/// A workspace, read: its folders that exist, and what to call it.
+struct Resolved {
+  name: String,
+  file: Option<PathBuf>,
+  folders: Vec<WorkspaceFolder>,
+}
+
+fn resolve(app: &AppHandle, id: &WorkspaceId) -> Result<Resolved, CommandError> {
+  if let WorkspaceId::Folder { path } = id {
+    if !path.is_dir() {
+      return Err(CommandError::new(
+        "notADirectory",
+        format!("{} is not a folder.", path.display()),
+      ));
+    }
+    return Ok(Resolved {
+      name: file::folder_name(path),
+      file: None,
+      folders: vec![WorkspaceFolder::new(path.clone())],
+    });
+  }
+  let store = app.state::<UiStateStore>();
+  let path = id
+    .file(store.data_dir())
+    .ok_or_else(|| CommandError::new("noWorkspace", "The workspace isn't kept anywhere."))?;
+  let read = file::read(&path, paths::normalize)
+    .map_err(|message| CommandError::new("invalidWorkspace", message))?;
+  let (folders, missing): (Vec<_>, Vec<_>) = read
+    .folders
+    .into_iter()
+    .partition(|folder| folder.path.is_dir());
+  for folder in &missing {
+    tracing::warn!(path = %folder.path.display(), "a workspace folder is missing");
+  }
+  if folders.is_empty() {
     return Err(CommandError::new(
-      "notADirectory",
-      format!("{} is not a folder.", root.display()),
+      "noFolders",
+      format!("None of the folders of {} exist.", path.display()),
     ));
   }
-  let name = root
-    .file_name()
-    .map(|name| name.to_string_lossy().into_owned())
-    .unwrap_or_else(|| root.display().to_string());
+  let name = match id {
+    WorkspaceId::File { path } => path.file_stem().map_or_else(
+      || UNTITLED.to_owned(),
+      |stem| stem.to_string_lossy().into_owned(),
+    ),
+    _ => UNTITLED.to_owned(),
+  };
+  Ok(Resolved {
+    name,
+    file: Some(path),
+    folders,
+  })
+}
 
+/// Starts watching and indexing a folder.
+fn new_root(app: &AppHandle, folder: &WorkspaceFolder) -> Root {
   let cancel = Arc::new(AtomicBool::new(false));
   let watcher = {
     let app = app.clone();
     let cancel = cancel.clone();
-    WorkspaceWatcher::new(&root, move |changed| {
+    let path = folder.path.clone();
+    WorkspaceWatcher::new(&folder.path, move |changed| {
       if !cancel.load(Ordering::Relaxed) {
-        on_files_changed(&app, changed);
+        on_files_changed(&app, &path, changed);
       }
     })
     .inspect_err(|error| tracing::warn!(%error, "file watching unavailable"))
     .ok()
   };
-  let active = Active {
+  let root = Root {
+    path: folder.path.clone(),
+    name: folder.display_name(),
     index: Arc::new(RwLock::new(FileIndex::default())),
     indexing: Arc::new(AtomicBool::new(true)),
     cancel,
     _watcher: watcher,
-    root: root.clone(),
-    name,
   };
-  let info = active.info(app);
-  start_indexing(app, &active);
-  let previous = app.state::<WorkspaceState>().lock().replace(active);
-  if let Some(previous) = &previous {
-    previous.cancel.store(true, Ordering::Relaxed);
-  }
-  if previous.is_some_and(|previous| previous.root != root) {
-    // Language servers are per workspace root.
+  start_indexing(app, &root);
+  root
+}
+
+/// Opens `id`, replacing what's open. Folders open already keep their
+/// index and watcher, unless `rebuild`.
+pub fn open(
+  app: &AppHandle,
+  id: &WorkspaceId,
+  rebuild: bool,
+) -> Result<WorkspaceInfo, CommandError> {
+  let resolved = resolve(app, id)?;
+  let state = app.state::<WorkspaceState>();
+  let (info, roots_changed) = {
+    let mut guard = state.lock();
+    let mut previous = guard.take().map(|active| active.roots).unwrap_or_default();
+    let before: Vec<PathBuf> = previous.iter().map(|root| root.path.clone()).collect();
+    let roots: Vec<Root> = resolved
+      .folders
+      .iter()
+      .map(
+        |folder| match previous.iter().position(|root| root.path == folder.path) {
+          Some(index) if !rebuild => {
+            let mut root = previous.remove(index);
+            root.name = folder.display_name();
+            root
+          }
+          _ => new_root(app, folder),
+        },
+      )
+      .collect();
+    for gone in &previous {
+      gone.stop();
+    }
+    let after: Vec<PathBuf> = roots.iter().map(|root| root.path.clone()).collect();
+    let active = Active {
+      id: id.clone(),
+      name: resolved.name,
+      file: resolved.file,
+      roots,
+    };
+    let info = active.info(app);
+    *guard = Some(active);
+    (info, before != after)
+  };
+  if roots_changed {
+    // Language servers are per folder.
     app.state::<LspState>().restart_all(app);
   }
 
   let store = app.state::<UiStateStore>();
-  store.update(|state| state.workspace = Some(root.clone()));
-  store.note_recent(&root);
-  tracing::info!(root = %root.display(), trust = ?info.trust, "opened workspace");
+  store.update(|state| state.workspace = Some(id.clone()));
+  store.note_recent(id);
+  tracing::info!(workspace = ?id, folders = info.folders.len(), trust = ?info.trust, "opened workspace");
+  changed(app, &info);
+  Ok(info)
+}
+
+/// Tells the workbench, extensions, and settings that what's open changed.
+fn changed(app: &AppHandle, info: &WorkspaceInfo) {
   events::emit(
     app,
     AppEvent::WorkspaceChanged {
@@ -145,38 +322,59 @@ pub fn open(app: &AppHandle, path: &Path) -> Result<WorkspaceInfo, CommandError>
   if let Err(error) = crate::settings::folder_changed(app, false) {
     tracing::warn!(message = %error.message, "the folder's settings don't apply");
   }
-  Ok(info)
 }
 
-/// Rebuilds the index and refreshes the explorer after `files.exclude`
+/// Rebuilds the indexes and refreshes the explorer after `files.exclude`
 /// changed.
 pub fn exclusions_changed(app: &AppHandle) {
-  let root = app.state::<WorkspaceState>().root();
-  if let Some(root) = root
-    && let Err(error) = open(app, &root)
+  let id = app.state::<WorkspaceState>().id();
+  if let Some(id) = id
+    && let Err(error) = open(app, &id, true)
   {
     tracing::warn!(message = %error.message, "could not reopen workspace");
   }
 }
 
-/// Builds the Go to File index on the worker pool. Reopening a workspace
-/// replaces (cancels) a still-running build.
-fn start_indexing(app: &AppHandle, active: &Active) {
+/// The open workspace's file changed (saved here, or by another program):
+/// its folders open or close as it now says. Its settings are the settings'
+/// business.
+pub fn file_changed(app: &AppHandle, path: &Path) {
+  let state = app.state::<WorkspaceState>();
+  if state.file().as_deref() != Some(path) {
+    return;
+  }
+  let Some(id) = state.id() else {
+    return;
+  };
+  if let Err(error) = open(app, &id, false) {
+    tracing::warn!(message = %error.message, "the workspace file no longer opens");
+    events::emit(
+      app,
+      AppEvent::Notice {
+        level: events::NoticeLevel::Warning,
+        message: error.message,
+      },
+    );
+  }
+}
+
+/// Builds a folder's Go to File index on the worker pool.
+fn start_indexing(app: &AppHandle, root: &Root) {
   let exclude = app.state::<SettingsState>().get().exclude_filter();
-  let (root, index, indexing, cancel, task_app) = (
-    active.root.clone(),
-    active.index.clone(),
-    active.indexing.clone(),
-    active.cancel.clone(),
+  let (path, index, indexing, cancel, task_app) = (
+    root.path.clone(),
+    root.index.clone(),
+    root.indexing.clone(),
+    root.cancel.clone(),
     app.clone(),
   );
   app.state::<Perf>().scheduler.spawn(
     "workspace-index",
     Priority::Normal,
-    Some("workspace-index".into()),
+    Some(format!("workspace-index:{}", path.display())),
     move |token| {
       let started = std::time::Instant::now();
-      let built = scan_files(&root, &exclude, token.as_atomic());
+      let built = scan_files(&path, &exclude, token.as_atomic());
       if token.is_cancelled() || cancel.load(Ordering::Relaxed) {
         return;
       }
@@ -187,15 +385,33 @@ fn start_indexing(app: &AppHandle, active: &Active) {
         .state::<Perf>()
         .record("workspace.index", started.elapsed());
       tracing::info!(
+        root = %path.display(),
         files,
         truncated,
         elapsed_ms = started.elapsed().as_millis() as u64,
-        "indexed workspace"
+        "indexed workspace folder"
+      );
+      // What the status bar shows is every folder's.
+      let (indexing, files, truncated) = task_app.state::<WorkspaceState>().lock().as_ref().map_or(
+        (false, files, truncated),
+        |active| {
+          active
+            .roots
+            .iter()
+            .fold((false, 0, false), |(busy, count, cut), root| {
+              let index = root.index.read().unwrap_or_else(PoisonError::into_inner);
+              (
+                busy || root.indexing.load(Ordering::Relaxed),
+                count + index.len(),
+                cut || index.is_truncated(),
+              )
+            })
+        },
       );
       events::emit(
         &task_app,
         AppEvent::IndexStatus {
-          indexing: false,
+          indexing,
           files,
           truncated,
         },
@@ -204,16 +420,20 @@ fn start_indexing(app: &AppHandle, active: &Active) {
   );
 }
 
-/// Handles a batch of file-change notifications (on the watcher's thread).
-fn on_files_changed(app: &AppHandle, changed: Vec<PathBuf>) {
+/// Handles a batch of file-change notifications in folder `root` (on the
+/// watcher's thread).
+fn on_files_changed(app: &AppHandle, root: &Path, changed: Vec<PathBuf>) {
   let exclude = app.state::<SettingsState>().get().exclude_filter();
-  let (root, index) = {
+  let index = {
     let workspace = app.state::<WorkspaceState>();
     let guard = workspace.lock();
-    let Some(active) = guard.as_ref() else {
+    let Some(found) = guard
+      .as_ref()
+      .and_then(|active| active.roots.iter().find(|known| known.path == root))
+    else {
       return;
     };
-    (active.root.clone(), active.index.clone())
+    found.index.clone()
   };
 
   index
@@ -223,12 +443,18 @@ fn on_files_changed(app: &AppHandle, changed: Vec<PathBuf>) {
   if let Some(host) = app.state::<ExtensionsState>().host() {
     host.files_changed(&changed);
   }
-  // The folder's settings, changed by another program (or saved here,
-  // which applied them already).
+  // A folder's settings, changed by another program (or saved here, which
+  // applied them already).
   if changed
     .iter()
     .any(|path| crate::settings::is_folder_settings_file(app, path))
   {
+    let _ = crate::settings::folder_changed(app, false);
+  }
+  if let Some(workspace_file) = app.state::<WorkspaceState>().file()
+    && changed.contains(&workspace_file)
+  {
+    file_changed(app, &workspace_file);
     let _ = crate::settings::folder_changed(app, false);
   }
   crate::schemas::files_changed(app, &changed);
@@ -238,7 +464,7 @@ fn on_files_changed(app: &AppHandle, changed: Vec<PathBuf>) {
     .iter()
     .flat_map(|path| [Some(path.as_path()), path.parent()])
     .flatten()
-    .filter(|path| path.starts_with(&root))
+    .filter(|path| path.starts_with(root))
     .map(|path| path.display().to_string())
     .collect();
   events::emit(
@@ -342,29 +568,28 @@ fn reload_if_open(app: &AppHandle, path: &Path) {
   }
 }
 
-/// Reopens the workspace saved from the previous session, if it still
-/// exists. If it doesn't, no folder's session is used instead.
+/// Reopens what was open in the previous session, if it still can be. If it
+/// can't, nothing open's session is used instead.
 pub fn restore(app: &AppHandle) {
   let store = app.state::<UiStateStore>();
-  let Some(root) = store.get().workspace else {
+  let Some(id) = store.get().workspace else {
     return;
   };
-  let opened = root.is_dir()
-    && open(app, &root)
-      .inspect_err(|error| tracing::warn!(message = %error.message, "could not restore workspace"))
-      .is_ok();
-  if !opened {
+  if let Err(error) = open(app, &id, false) {
+    tracing::warn!(message = %error.message, "could not restore workspace");
     store.update(|state| state.workspace = None);
     store.switch_session(None, serde_json::Value::Object(serde_json::Map::new()));
   }
 }
 
-/// Closes the open folder, if one is.
+/// Closes what's open, if anything is.
 fn close(app: &AppHandle) {
   let previous = app.state::<WorkspaceState>().lock().take();
   if let Some(previous) = previous {
-    previous.cancel.store(true, Ordering::Relaxed);
-    tracing::info!(root = %previous.root.display(), "closed workspace");
+    for root in &previous.roots {
+      root.stop();
+    }
+    tracing::info!(workspace = ?previous.id, "closed workspace");
     app.state::<LspState>().restart_all(app);
     if let Some(host) = app.state::<ExtensionsState>().host() {
       host.folder_changed();
@@ -375,36 +600,31 @@ fn close(app: &AppHandle) {
   events::emit(app, AppEvent::WorkspaceChanged { workspace: None });
 }
 
-/// Switches the workbench to another folder, or to none (ADR 0062): the
-/// open folder's tabs are put away (documents closed, terminals ended,
-/// layout tabs, previews, viewers, web pages, and windows put away), the
-/// other folder opens, its session's files open, and the workbench then
-/// loads again with that session's layout. `layout` starts the session of a
-/// folder opened for the first time; `files` open in it too, the last one
+/// Switches the workbench to another folder or workspace, or to nothing
+/// (ADR 0062): what's open has its tabs put away (documents closed,
+/// terminals ended, layout tabs, previews, viewers, web pages, and windows
+/// put away), the other opens, its session's files open, and the workbench
+/// then loads again with that session's layout. `layout` starts the session
+/// of one opened for the first time; `files` open in it too, the last one
 /// active. Unsaved changes must have been dealt with.
 pub fn switch(
   app: &AppHandle,
-  folder: Option<PathBuf>,
+  target: Option<WorkspaceId>,
   layout: serde_json::Value,
   files: Vec<PathBuf>,
 ) -> Result<(), CommandError> {
-  if let Some(folder) = &folder
-    && !folder.is_dir()
-  {
-    return Err(CommandError::new(
-      "notADirectory",
-      format!("{} is not a folder.", folder.display()),
-    ));
+  if let Some(target) = &target {
+    resolve(app, target)?;
   }
   let store = app.state::<UiStateStore>();
   // First, so nothing put away is recorded in the session left.
-  store.switch_session(folder.as_deref(), layout);
+  store.switch_session(target.as_ref(), layout);
   put_away(app);
-  match &folder {
-    Some(folder) => {
-      if let Err(error) = open(app, folder) {
-        // Gone since it was looked at: no folder, then.
-        tracing::warn!(message = %error.message, "could not open the folder switched to");
+  match &target {
+    Some(target) => {
+      if let Err(error) = open(app, target, false) {
+        // Gone since it was looked at: nothing, then.
+        tracing::warn!(message = %error.message, "could not open the workspace switched to");
         store.switch_session(None, serde_json::Value::Object(serde_json::Map::new()));
         close(app);
       }
@@ -424,7 +644,7 @@ pub fn switch(
   Ok(())
 }
 
-/// Puts away what the workbench shows for the folder being left.
+/// Puts away what the workbench shows for what's being left.
 fn put_away(app: &AppHandle) {
   app.state::<crate::terminal::TerminalState>().shutdown();
   crate::windows::close_all(app);
@@ -437,19 +657,37 @@ fn put_away(app: &AppHandle) {
 
 /// Where `workspace_switch` goes.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+  tag = "kind",
+  rename_all = "camelCase",
+  rename_all_fields = "camelCase"
+)]
 pub enum SwitchTarget {
-  /// A folder, by path.
-  Folder { path: String },
+  /// A folder, or a workspace file, by path.
+  Path { path: String },
+  /// One opened before (Open Recent).
+  Workspace { workspace: WorkspaceId },
   /// A folder the user picks.
   Pick,
-  /// No folder.
+  /// A workspace file the user picks.
+  PickWorkspace,
+  /// Nothing.
   None,
 }
 
-/// Switches to another folder (or none), first asking about unsaved
-/// changes. Returns whether it switched: not if the user cancelled, or the
-/// folder is the open one. The workbench then loads again.
+/// What's at `path`: a workspace file, or a folder.
+fn id_of_path(path: &Path) -> WorkspaceId {
+  let path = paths::normalize(path);
+  if path.is_file() && file::is_workspace_file(&path) {
+    WorkspaceId::File { path }
+  } else {
+    WorkspaceId::Folder { path }
+  }
+}
+
+/// Switches to another folder or workspace (or nothing), first asking about
+/// unsaved changes. Returns whether it switched: not if the user cancelled,
+/// or it's what's open. The workbench then loads again.
 #[tauri::command]
 pub async fn workspace_switch(
   app: AppHandle,
@@ -464,23 +702,27 @@ pub async fn workspace_switch(
       "Layout must be a JSON object of at most 64 KiB.",
     ));
   }
-  let folder = match target {
-    SwitchTarget::Folder { path } => Some(paths::normalize(Path::new(&path))),
+  let target = match target {
+    SwitchTarget::Path { path } => Some(id_of_path(Path::new(&path))),
+    SwitchTarget::Workspace { workspace } => Some(workspace),
     SwitchTarget::Pick => match dialogs::pick_folder(&window).await {
-      Some(path) => Some(paths::normalize(&path)),
+      Some(path) => Some(WorkspaceId::Folder {
+        path: paths::normalize(&path),
+      }),
+      None => return Ok(false),
+    },
+    SwitchTarget::PickWorkspace => match dialogs::pick_workspace_file(&window).await {
+      Some(path) => Some(WorkspaceId::File {
+        path: paths::normalize(&path),
+      }),
       None => return Ok(false),
     },
     SwitchTarget::None => None,
   };
-  if let Some(folder) = &folder
-    && !folder.is_dir()
-  {
-    return Err(CommandError::new(
-      "notADirectory",
-      format!("{} is not a folder.", folder.display()),
-    ));
+  if let Some(target) = &target {
+    resolve(&app, target)?;
   }
-  if app.state::<WorkspaceState>().root() == folder {
+  if app.state::<WorkspaceState>().id() == target {
     return Ok(false);
   }
   if !crate::editor::confirm_close_with_unsaved(&window).await {
@@ -491,43 +733,262 @@ pub async fn workspace_switch(
     .iter()
     .map(|file| paths::normalize(Path::new(file)))
     .collect();
-  switch(&app, folder, layout, files)?;
+  switch(&app, target, layout, files)?;
   Ok(true)
 }
 
-/// A folder opened recently.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecentFolder {
-  pub path: String,
-  pub name: String,
+/// Changes the open workspace's folders to `folders`, in place: a folder
+/// open on its own becomes an untitled workspace (keeping its session), and
+/// a workspace's file is rewritten. Tabs stay open.
+fn set_folders(
+  app: &AppHandle,
+  folders: Vec<WorkspaceFolder>,
+) -> Result<WorkspaceInfo, CommandError> {
+  let state = app.state::<WorkspaceState>();
+  let id = state
+    .id()
+    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
+  if folders.is_empty() {
+    return Err(CommandError::new(
+      "noFolders",
+      "A workspace needs a folder. Close it instead.",
+    ));
+  }
+  if folders.len() > file::MAX_FOLDERS {
+    return Err(CommandError::new(
+      "tooManyFolders",
+      format!("A workspace has at most {} folders.", file::MAX_FOLDERS),
+    ));
+  }
+  let store = app.state::<UiStateStore>();
+  let id = match id {
+    WorkspaceId::Folder { .. } => {
+      let untitled = WorkspaceId::new_untitled();
+      let path = untitled
+        .file(store.data_dir())
+        .ok_or_else(|| CommandError::new("noWorkspace", "Workspaces can't be kept."))?;
+      file::write(&path, &folders, &toml::Table::new(), file::Paths::Absolute)
+        .map_err(|message| CommandError::new("workspace", message))?;
+      store.move_session(&untitled);
+      untitled
+    }
+    id => {
+      let path = state
+        .file()
+        .ok_or_else(|| CommandError::new("noWorkspace", "The workspace has no file."))?;
+      let paths = if matches!(id, WorkspaceId::Untitled { .. }) {
+        file::Paths::Absolute
+      } else {
+        file::Paths::Relative
+      };
+      file::set_folders(&path, &folders, paths)
+        .map_err(|message| CommandError::new("workspace", message))?;
+      id
+    }
+  };
+  open(app, &id, false)
 }
 
-/// Folders opened recently, most recently first, except the open one and
-/// those that are gone.
+/// The open workspace's folders as its file names them (missing ones
+/// included), or the open folder.
+fn current_folders(app: &AppHandle) -> Result<Vec<WorkspaceFolder>, CommandError> {
+  let state = app.state::<WorkspaceState>();
+  match state.file() {
+    Some(path) => file::read(&path, paths::normalize)
+      .map(|read| read.folders)
+      .map_err(|message| CommandError::new("invalidWorkspace", message)),
+    None => Ok(
+      state
+        .roots()
+        .into_iter()
+        .map(WorkspaceFolder::new)
+        .collect(),
+    ),
+  }
+}
+
+/// Adds folders to what's open (`paths`, or folders the user picks),
+/// making a folder open on its own a workspace. Nothing open: the first
+/// opens instead, through a switch (the workbench reloads). Returns the
+/// workspace, or `None` if the user cancelled.
 #[tauri::command]
-pub fn workspace_recent(app: AppHandle) -> Vec<RecentFolder> {
-  let open = app.state::<WorkspaceState>().root();
-  app
-    .state::<UiStateStore>()
+pub async fn workspace_add_folders(
+  app: AppHandle,
+  window: Window,
+  paths: Option<Vec<String>>,
+) -> Result<Option<WorkspaceInfo>, CommandError> {
+  let picked: Vec<PathBuf> = match paths {
+    Some(paths) => paths
+      .iter()
+      .map(|path| paths::normalize(Path::new(path)))
+      .collect(),
+    None => dialogs::pick_folders(&window)
+      .await
+      .iter()
+      .map(|path| paths::normalize(path))
+      .collect(),
+  };
+  if picked.is_empty() {
+    return Ok(None);
+  }
+  if let Some(path) = picked.iter().find(|path| !path.is_dir()) {
+    return Err(CommandError::new(
+      "notADirectory",
+      format!("{} is not a folder.", path.display()),
+    ));
+  }
+  let mut folders = current_folders(&app)?;
+  for path in picked {
+    if !folders.iter().any(|folder| folder.path == path) {
+      folders.push(WorkspaceFolder::new(path));
+    }
+  }
+  set_folders(&app, folders).map(Some)
+}
+
+/// Takes a folder out of the open workspace. Its documents stay open.
+#[tauri::command]
+pub fn workspace_remove_folder(
+  app: AppHandle,
+  path: String,
+) -> Result<WorkspaceInfo, CommandError> {
+  let path = paths::normalize(Path::new(&path));
+  let mut folders = current_folders(&app)?;
+  let before = folders.len();
+  folders.retain(|folder| folder.path != path);
+  if folders.len() == before {
+    return Err(CommandError::new(
+      "notInWorkspace",
+      format!("{} isn't a folder of the workspace.", path.display()),
+    ));
+  }
+  set_folders(&app, folders)
+}
+
+/// Saves the open workspace to a file the user picks: an untitled one
+/// becomes that file (its session with it), a saved one is copied there
+/// and the copy opens. Returns the workspace, or `None` if cancelled.
+#[tauri::command]
+pub async fn workspace_save_as(
+  app: AppHandle,
+  window: Window,
+) -> Result<Option<WorkspaceInfo>, CommandError> {
+  let state = app.state::<WorkspaceState>();
+  let id = state
+    .id()
+    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
+  let (folders, settings) = match state.file() {
+    Some(path) => {
+      let read = file::read(&path, paths::normalize)
+        .map_err(|message| CommandError::new("invalidWorkspace", message))?;
+      (read.folders, read.settings)
+    }
+    None => (
+      state
+        .roots()
+        .into_iter()
+        .map(WorkspaceFolder::new)
+        .collect(),
+      toml::Table::new(),
+    ),
+  };
+  let suggested = match &id {
+    WorkspaceId::File { path } => path.clone(),
+    _ => {
+      let first = folders.first().map(|folder| folder.path.clone());
+      let directory = first
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+      let name = first
+        .as_deref()
+        .map_or_else(|| "workspace".to_owned(), file::folder_name);
+      directory.join(format!("{name}.{}", file::EXTENSION))
+    }
+  };
+  let Some(target) = dialogs::pick_workspace_save_path(&window, &suggested).await else {
+    return Ok(None);
+  };
+  let target = if file::is_workspace_file(&target) {
+    target
+  } else {
+    let mut named = target.into_os_string();
+    named.push(format!(".{}", file::EXTENSION));
+    PathBuf::from(named)
+  };
+  file::write(&target, &folders, &settings, file::Paths::Relative)
+    .map_err(|message| CommandError::new("workspace", message))?;
+  let saved = WorkspaceId::File {
+    path: paths::normalize(&target),
+  };
+  let store = app.state::<UiStateStore>();
+  if let WorkspaceId::Untitled { .. } = &id {
+    if let Some(kept) = id.file(store.data_dir()) {
+      let _ = std::fs::remove_file(kept);
+    }
+    store.forget_recent(&id);
+  }
+  store.move_session(&saved);
+  open(&app, &saved, false).map(Some)
+}
+
+/// Something opened recently.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentWorkspace {
+  pub workspace: WorkspaceId,
+  pub name: String,
+  /// Where it is: the folder's path, or the workspace file's.
+  pub detail: String,
+}
+
+/// What was opened recently, most recently first, except what's open and
+/// what's gone.
+#[tauri::command]
+pub fn workspace_recent(app: AppHandle) -> Vec<RecentWorkspace> {
+  let open = app.state::<WorkspaceState>().id();
+  let store = app.state::<UiStateStore>();
+  store
     .get()
     .recent
     .into_iter()
-    .filter(|folder| Some(folder) != open.as_ref() && folder.is_dir())
-    .map(|folder| RecentFolder {
-      name: folder
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| folder.display().to_string()),
-      path: folder.display().to_string(),
+    .filter(|recent| Some(recent) != open.as_ref())
+    .filter_map(|recent| {
+      let (name, detail) = match &recent {
+        WorkspaceId::Folder { path } if path.is_dir() => {
+          (file::folder_name(path), path.display().to_string())
+        }
+        WorkspaceId::File { path } if path.is_file() => (
+          path.file_stem().map_or_else(String::new, |stem| {
+            format!("{} (Workspace)", stem.to_string_lossy())
+          }),
+          path.display().to_string(),
+        ),
+        WorkspaceId::Untitled { .. } => {
+          let folders = file::read(&recent.file(store.data_dir())?, paths::normalize).ok()?;
+          let names: Vec<String> = folders
+            .folders
+            .iter()
+            .map(WorkspaceFolder::display_name)
+            .collect();
+          (UNTITLED.to_owned(), names.join(", "))
+        }
+        _ => return None,
+      };
+      Some(RecentWorkspace {
+        workspace: recent,
+        name,
+        detail,
+      })
     })
     .collect()
 }
 
-/// Forgets a folder opened recently.
+/// Forgets something opened recently.
 #[tauri::command]
-pub fn workspace_forget_recent(app: AppHandle, path: String) {
-  app.state::<UiStateStore>().forget_recent(Path::new(&path));
+pub fn workspace_forget_recent(app: AppHandle, workspace: WorkspaceId) {
+  app.state::<UiStateStore>().forget_recent(&workspace);
 }
 
 #[derive(Debug, Serialize)]
@@ -644,23 +1105,29 @@ pub fn workspace_get(app: AppHandle) -> Option<WorkspaceInfo> {
   info(&app)
 }
 
-/// Lists a directory inside the workspace for the explorer.
+/// The folder holding `path`, or an error saying it's outside them all.
+fn root_holding(app: &AppHandle, path: &Path, what: &str) -> Result<PathBuf, CommandError> {
+  let state = app.state::<WorkspaceState>();
+  if state.root().is_none() {
+    return Err(CommandError::new("noWorkspace", "No folder is open."));
+  }
+  state
+    .root_of(path)
+    .ok_or_else(|| CommandError::new("outsideWorkspace", what.to_owned()))
+}
+
+/// Lists a directory inside one of the folders for the explorer.
 #[tauri::command]
 pub async fn workspace_list_dir(
   app: AppHandle,
   path: String,
 ) -> Result<Vec<EntryDto>, CommandError> {
-  let root = app
-    .state::<WorkspaceState>()
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
   let dir = PathBuf::from(path);
-  if !dir.starts_with(&root) {
-    return Err(CommandError::new(
-      "outsideWorkspace",
-      "Only folders inside the workspace can be listed.",
-    ));
-  }
+  let root = root_holding(
+    &app,
+    &dir,
+    "Only folders inside the workspace can be listed.",
+  )?;
   let exclude = app.state::<SettingsState>().get().exclude_filter();
   let entries = tauri::async_runtime::spawn_blocking(move || list_directory(&root, &dir, &exclude))
     .await
@@ -677,17 +1144,12 @@ pub async fn workspace_create(
   name: String,
   directory: bool,
 ) -> Result<CreatedDto, CommandError> {
-  let root = app
-    .state::<WorkspaceState>()
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
   let parent = PathBuf::from(parent);
-  if !parent.starts_with(&root) {
-    return Err(CommandError::new(
-      "outsideWorkspace",
-      "Files can only be created inside the workspace.",
-    ));
-  }
+  root_holding(
+    &app,
+    &parent,
+    "Files can only be created inside the workspace.",
+  )?;
   let kind = if directory {
     EntryKind::Directory
   } else {
@@ -708,40 +1170,80 @@ pub async fn workspace_create(
   })
 }
 
-/// Fuzzy-matches workspace files by path for Go to File.
+/// How a path inside folder `name` is shown when several folders are open:
+/// after the folder's name (`name/relative`).
+fn qualified(name: &str, relative: &str, several: bool) -> String {
+  if several {
+    format!("{name}/{relative}")
+  } else {
+    relative.to_owned()
+  }
+}
+
+/// Fuzzy-matches the folders' files by path for Go to File. With several
+/// folders, paths are shown after their folder's name, and the best matches
+/// of every folder come first.
 #[tauri::command]
 pub async fn workspace_find_files(
   app: AppHandle,
   query: String,
 ) -> Result<FindFilesResult, CommandError> {
-  let Some((root, index, indexing)) = app.state::<WorkspaceState>().lock().as_ref().map(|active| {
-    (
-      active.root.clone(),
-      active.index.clone(),
-      active.indexing.load(Ordering::Relaxed),
-    )
-  }) else {
-    return Ok(FindFilesResult {
-      files: Vec::new(),
-      indexing: false,
-      truncated: false,
-    });
-  };
+  type Indexed = (PathBuf, String, Arc<RwLock<FileIndex>>, bool);
+  let roots: Vec<Indexed> =
+    app
+      .state::<WorkspaceState>()
+      .lock()
+      .as_ref()
+      .map_or_else(Vec::new, |active| {
+        active
+          .roots
+          .iter()
+          .map(|root| {
+            (
+              root.path.clone(),
+              root.name.clone(),
+              root.index.clone(),
+              root.indexing.load(Ordering::Relaxed),
+            )
+          })
+          .collect()
+      });
   tauri::async_runtime::spawn_blocking(move || {
-    let index = index.read().unwrap_or_else(PoisonError::into_inner);
-    let files = index
-      .query(&query, MAX_FILE_RESULTS)
-      .into_iter()
-      .map(|found| FileResult {
-        path: root.join(&found.relative).display().to_string(),
-        relative: found.relative,
-        indices: found.indices,
-      })
-      .collect();
+    let several = roots.len() > 1;
+    let mut found: Vec<(u32, FileResult)> = Vec::new();
+    let mut truncated = false;
+    for (path, name, index, _) in &roots {
+      let index = index.read().unwrap_or_else(PoisonError::into_inner);
+      truncated |= index.is_truncated();
+      // The folder's name goes before the path; the matched characters move with it.
+      let shift = if several {
+        u32::try_from(name.encode_utf16().count() + 1).unwrap_or(u32::MAX)
+      } else {
+        0
+      };
+      found.extend(
+        index
+          .query_scored(&query, MAX_FILE_RESULTS)
+          .into_iter()
+          .map(|(score, file)| {
+            (
+              score,
+              FileResult {
+                path: path.join(&file.relative).display().to_string(),
+                relative: qualified(name, &file.relative, several),
+                indices: file.indices.iter().map(|index| index + shift).collect(),
+              },
+            )
+          }),
+      );
+    }
+    // Stable: equal scores keep the folders' order.
+    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    found.truncate(MAX_FILE_RESULTS);
     FindFilesResult {
-      files,
-      indexing,
-      truncated: index.is_truncated(),
+      files: found.into_iter().map(|(_, file)| file).collect(),
+      indexing: roots.iter().any(|(_, _, _, indexing)| *indexing),
+      truncated,
     }
   })
   .await
@@ -801,9 +1303,16 @@ pub fn workspace_search(
     .compile()
     .map_err(|error| CommandError::new("invalidSearch", error.to_string()))?;
   let state = app.state::<WorkspaceState>();
-  let root = state
-    .root()
-    .ok_or_else(|| CommandError::new("noWorkspace", "No folder is open."))?;
+  let roots: Vec<(PathBuf, String)> = state.lock().as_ref().map_or_else(Vec::new, |active| {
+    active
+      .roots
+      .iter()
+      .map(|root| (root.path.clone(), root.name.clone()))
+      .collect()
+  });
+  if roots.is_empty() {
+    return Err(CommandError::new("noWorkspace", "No folder is open."));
+  }
   let settings = app.state::<SettingsState>().get();
   let scope = scope.unwrap_or_default().scope(settings.exclude_filter())?;
   let limits = SearchLimits {
@@ -825,19 +1334,37 @@ pub fn workspace_search(
     Some("workspace-search".into()),
     move |token| {
       let started = std::time::Instant::now();
-      let summary = search_workspace(
-        &root,
-        &scope,
-        &searcher,
-        &open,
-        limits,
-        token.as_atomic(),
-        |file| {
-          if channel.send(SearchEvent::from(file)).is_err() {
-            token.cancel();
-          }
-        },
-      );
+      let several = roots.len() > 1;
+      let mut summary = SearchSummary::default();
+      // Folders are searched in turn; the match limit is for them all.
+      for (root, name) in &roots {
+        let limits = SearchLimits {
+          max_matches: limits.max_matches.saturating_sub(summary.matches),
+          ..limits
+        };
+        let one = search_workspace(
+          root,
+          &scope,
+          &searcher,
+          &open,
+          limits,
+          token.as_atomic(),
+          |mut file| {
+            file.relative = qualified(name, &file.relative, several);
+            if channel.send(SearchEvent::from(file)).is_err() {
+              token.cancel();
+            }
+          },
+        );
+        summary.files_searched += one.files_searched;
+        summary.files_with_matches += one.files_with_matches;
+        summary.matches += one.matches;
+        summary.truncated |= one.truncated;
+        summary.cancelled |= one.cancelled;
+        if summary.truncated || summary.cancelled {
+          break;
+        }
+      }
       task_app
         .state::<Perf>()
         .record("workspace.search", started.elapsed());

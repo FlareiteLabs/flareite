@@ -20,6 +20,8 @@ export const MAX_ZOOM = 3
 export interface Layout {
   /** Expanded explorer folders (absolute paths). */
   expanded: string[]
+  /** A workspace's folders the explorer shows collapsed (ADR 0063). */
+  collapsedRoots: string[]
   minimapVisible: boolean
   /** The window's zoom factor (1 is 100%). */
   zoom: number
@@ -55,6 +57,7 @@ export interface SectionLayout {
 
 export const DEFAULT_LAYOUT: Layout = {
   expanded: [],
+  collapsedRoots: [],
   minimapVisible: true,
   zoom: 1,
   dock: null,
@@ -77,6 +80,11 @@ export function parseLayout(input: unknown): Layout {
   return {
     expanded: Array.isArray(saved.expanded)
       ? saved.expanded
+          .filter((path): path is string => typeof path === 'string')
+          .slice(0, MAX_EXPANDED)
+      : [],
+    collapsedRoots: Array.isArray(saved.collapsedRoots)
+      ? saved.collapsedRoots
           .filter((path): path is string => typeof path === 'string')
           .slice(0, MAX_EXPANDED)
       : [],

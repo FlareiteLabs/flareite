@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 import { registerCommands } from '../commands/registry'
 import { editorStatus } from '../state/editorStatus'
 import { statusItemsStore } from '../state/extensions'
@@ -78,14 +79,14 @@ describe('StatusBar', () => {
 
   it('shows Restricted Mode while the folder is not trusted', async () => {
     const user = userEvent.setup()
-    const info = { root: '/w', name: 'w', trust: 'untrusted' as const }
+    const info = folderInfo('/w', 'untrusted')
     workspaceStore.set({ info, listings: new Map(), indexing: false })
     render(<StatusBar appInfo={null} />)
     await user.click(screen.getByRole('button', { name: 'Restricted Mode' }))
     expect(trustPrompt.get()).toEqual({ requestedBy: null })
     act(() =>
       workspaceStore.set({
-        info: { ...info, trust: 'trusted' },
+        info: folderInfo('/w', 'trusted'),
         listings: new Map(),
         indexing: false,
       }),

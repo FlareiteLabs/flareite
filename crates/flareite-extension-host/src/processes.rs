@@ -572,8 +572,25 @@ impl ApiContext {
       .program(program)
       .ok_or_else(|| ProcessError::UnknownProgram(program.to_owned()))?
       .clone();
-    let folder = shared.embedder.open_folder();
-    if folder.as_ref().is_some_and(|folder| !folder.trusted) {
+    // The open folder it runs in (ADR 0063): the one holding its cwd, or
+    // the first. Outside every folder, all of them must be trusted.
+    let folders = shared.embedder.open_folders();
+    let folder = match options.cwd.as_deref() {
+      Some(cwd) => {
+        let cwd = flareite_workspace::normalize_path(Path::new(cwd));
+        folders
+          .iter()
+          .filter(|folder| cwd.starts_with(&folder.root))
+          .max_by_key(|folder| folder.root.as_os_str().len())
+          .cloned()
+      }
+      None => folders.first().cloned(),
+    };
+    let trusted = match &folder {
+      Some(folder) => folder.trusted,
+      None => folders.iter().all(|folder| folder.trusted),
+    };
+    if !trusted {
       return Err(ProcessError::Untrusted);
     }
     if args.len() > MAX_ARGS || args.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES {

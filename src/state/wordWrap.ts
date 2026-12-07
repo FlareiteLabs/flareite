@@ -5,7 +5,8 @@
  */
 import type { WrapOptions } from '../ipc/editor'
 import type { FrontendSettings } from '../ipc/workspace'
-import { appearance } from './appearance'
+import { appearance, appearanceFor } from './appearance'
+import { documentsStore } from './documents'
 import { createStore } from './store'
 
 /** Documents whose wrapping View: Toggle Word Wrap turned on (`true`) or off. */
@@ -22,7 +23,9 @@ export function wraps(settings: WrapSettings, override: boolean | undefined): bo
 export function toggleWordWrap(documentId: number): void {
   const overrides = wrapOverrides.get()
   const next = new Map(overrides)
-  next.set(documentId, !wraps(appearance.get(), overrides.get(documentId)))
+  const path =
+    documentsStore.get().documents.find(document => document.id === documentId)?.path ?? null
+  next.set(documentId, !wraps(appearanceFor(appearance.get(), path), overrides.get(documentId)))
   wrapOverrides.set(next)
 }
 

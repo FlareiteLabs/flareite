@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { folderInfo } from '../test/workspace'
 import type { DocumentSummary } from '../ipc/editor'
 
 vi.mock('../ipc/workspace', () => ({ listDirectory: vi.fn() }))
@@ -57,7 +58,7 @@ describe('Breadcrumbs', () => {
     layoutStore.set(DEFAULT_LAYOUT)
     setViewHandler(showView)
     workspaceStore.set({
-      info: { root: '/w', name: 'w', trust: 'trusted' },
+      info: folderInfo('/w'),
       listings: new Map(),
       indexing: false,
     })

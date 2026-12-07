@@ -64,12 +64,23 @@ fn io_error(error: io::Error) -> FileError {
   }
 }
 
-/// The open folder.
-fn folder(shared: &Shared) -> Result<OpenFolder, FileError> {
-  shared
-    .embedder
-    .open_folder()
-    .ok_or(FileError::OutsideFolder)
+/// `path` resolved (see [`resolve`]) in the innermost open folder that
+/// holds it (ADR 0063), and that folder.
+fn resolve_open(
+  shared: &Shared,
+  path: &str,
+  new_allowed: bool,
+) -> Result<(OpenFolder, PathBuf), FileError> {
+  let mut folders = shared.embedder.open_folders();
+  folders.sort_by_key(|folder| std::cmp::Reverse(folder.root.as_os_str().len()));
+  for folder in folders {
+    match resolve(&folder, path, new_allowed) {
+      Ok(resolved) => return Ok((folder, resolved)),
+      Err(FileError::OutsideFolder) => {}
+      Err(error) => return Err(error),
+    }
+  }
+  Err(FileError::OutsideFolder)
 }
 
 /// `path` resolved, if extensions may use it: inside the open folder, not
@@ -121,8 +132,7 @@ impl Host for StoreState {
 
   fn list_files(&mut self, path: String) -> Result<FileList, FileError> {
     let shared = self.api.require_files(Permission::FilesRead)?;
-    let folder = folder(&shared)?;
-    let dir = resolve(&folder, &path, false)?;
+    let (folder, dir) = resolve_open(&shared, &path, false)?;
     if !dir.is_dir() {
       return Err(FileError::WrongKind);
     }
@@ -139,7 +149,7 @@ impl Host for StoreState {
 
   fn read_file(&mut self, path: String) -> Result<String, FileError> {
     let shared = self.api.require_files(Permission::FilesRead)?;
-    let path = resolve(&folder(&shared)?, &path, false)?;
+    let (_, path) = resolve_open(&shared, &path, false)?;
     let open = with_editor(&shared, |editor| {
       let document = editor.document(editor.find_by_path(&path)?).ok()?;
       Some(if document.buffer().len() > MAX_FILE_BYTES {
@@ -166,7 +176,7 @@ impl Host for StoreState {
     if length as usize > MAX_FILE_BYTES {
       return Err(too_large());
     }
-    let path = resolve(&folder(&shared)?, &path, false)?;
+    let (_, path) = resolve_open(&shared, &path, false)?;
     // Before opening it: Windows refuses to open a folder.
     if std::fs::metadata(&path).map_err(io_error)?.is_dir() {
       return Err(FileError::WrongKind);
@@ -189,7 +199,7 @@ impl Host for StoreState {
     if text.len() > MAX_FILE_BYTES {
       return Err(too_large());
     }
-    let path = resolve(&folder(&shared)?, &path, true)?;
+    let (_, path) = resolve_open(&shared, &path, true)?;
     if path.is_dir() {
       return Err(FileError::WrongKind);
     }
@@ -250,8 +260,7 @@ impl Host for StoreState {
 
   fn delete(&mut self, path: String, to_trash: bool) -> Result<(), FileError> {
     let shared = self.api.require_files(Permission::FilesWrite)?;
-    let folder = folder(&shared)?;
-    let path = resolve(&folder, &path, false)?;
+    let (folder, path) = resolve_open(&shared, &path, false)?;
     if path == folder.root {
       return Err(FileError::OutsideFolder);
     }
@@ -290,6 +299,7 @@ mod tests {
     std::fs::create_dir_all(root.join("node_modules")).expect("mkdir");
     std::fs::write(root.join("src").join("a.rs"), "").expect("write");
     let folder = OpenFolder {
+      name: "root".into(),
       root: root.clone(),
       exclude: flareite_workspace::ExcludeFilter::new(&["node_modules"]).expect("valid"),
       trusted: true,

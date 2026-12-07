@@ -18,7 +18,7 @@ use flareite_workspace::normalize_path;
 
 use crate::Notification;
 use crate::bindings::flareite::extension::files::FileError;
-use crate::bindings::flareite::extension::workspace::{FolderInfo, Host};
+use crate::bindings::flareite::extension::workspace::{FolderInfo, Host, WorkspaceFolder};
 use crate::permissions::Permission;
 use crate::runtime::StoreState;
 
@@ -31,12 +31,29 @@ impl Host for StoreState {
     })
   }
 
+  fn folders(&mut self) -> Vec<WorkspaceFolder> {
+    let Ok(shared) = self.api.shared() else {
+      return Vec::new();
+    };
+    shared
+      .embedder
+      .open_folders()
+      .into_iter()
+      .map(|folder| WorkspaceFolder {
+        path: folder.root.display().to_string(),
+        name: folder.name,
+        trusted: folder.trusted,
+      })
+      .collect()
+  }
+
   fn request_trust(&mut self) {
     if let Ok(shared) = self.api.shared()
       && shared
         .embedder
-        .open_folder()
-        .is_some_and(|folder| !folder.trusted)
+        .open_folders()
+        .iter()
+        .any(|folder| !folder.trusted)
     {
       shared.embedder.notify(Notification::TrustRequested {
         extension: self.api.extension_id().to_owned(),
@@ -75,14 +92,9 @@ impl Host for StoreState {
       .api
       .shared()
       .map_err(|_| FileError::Failed("the editor is closing".into()))?;
-    let folder = shared
-      .embedder
-      .open_folder()
-      .ok_or(FileError::OutsideFolder)?;
-    if !folder.trusted {
-      return Err(FileError::Failed(
-        "files open with other apps only in folders you trust".into(),
-      ));
+    let folders = shared.embedder.open_folders();
+    if folders.is_empty() {
+      return Err(FileError::OutsideFolder);
     }
     let given = Path::new(&path);
     if !given.is_absolute() {
@@ -93,11 +105,26 @@ impl Host for StoreState {
     if given.is_dir() {
       return Err(FileError::WrongKind);
     }
-    let (Ok(file), Ok(root)) = (given.canonicalize(), folder.root.canonicalize()) else {
+    let Ok(file) = given.canonicalize() else {
       return Err(FileError::NotFound);
     };
-    if !file.starts_with(&root) {
+    // The open folder holding it (any of a workspace's, ADR 0063).
+    let Some(folder) = folders
+      .iter()
+      .filter(|folder| {
+        folder
+          .root
+          .canonicalize()
+          .is_ok_and(|root| file.starts_with(root))
+      })
+      .max_by_key(|folder| folder.root.as_os_str().len())
+    else {
       return Err(FileError::OutsideFolder);
+    };
+    if !folder.trusted {
+      return Err(FileError::Failed(
+        "files open with other apps only in folders you trust".into(),
+      ));
     }
     if runs_when_opened(&file) {
       return Err(FileError::Failed(format!(
@@ -151,8 +178,9 @@ impl Host for StoreState {
     let resolved = normalize_path(given);
     let inside = shared
       .embedder
-      .open_folder()
-      .is_some_and(|folder| resolved.starts_with(&folder.root));
+      .open_folders()
+      .iter()
+      .any(|folder| resolved.starts_with(&folder.root));
     let (needed, name) = if inside {
       (Permission::FilesRead, "files-read")
     } else {

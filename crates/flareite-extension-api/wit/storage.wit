@@ -1,7 +1,7 @@
-package flareite:extension@2.5.0;
+package flareite:extension@2.6.0;
 
 /// Small values the extension keeps across sessions, as JSON text: global
-/// ones, and the open folder's. Its webview pages share them
+/// ones, and the open folder's or workspace's. Its webview pages share them
 /// (`flareite.storage`, `flareite.workspaceStorage`). Each scope holds at most
 /// 1 MiB, and keys are at most 200 bytes. Users can clear what an extension
 /// stores. Needs no permission.
@@ -11,7 +11,8 @@ interface storage {
   enum storage-scope {
     /// Shared by every folder.
     global,
-    /// The folder open in the editor; nothing is kept while none is.
+    /// The folder open in the editor, or the workspace (2.6: a workspace of
+    /// several folders keeps its own); nothing is kept while none is.
     workspace,
   }
 
