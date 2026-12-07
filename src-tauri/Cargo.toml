@@ -24,6 +24,7 @@ flareite-diff = { workspace = true }
 flareite-extension-host = { workspace = true }
 flareite-extension-install = { workspace = true }
 flareite-lsp = { workspace = true }
+flareite-process = { workspace = true }
 flareite-schema = { workspace = true }
 flareite-syntax = { workspace = true }
 flareite-tasks = { workspace = true }

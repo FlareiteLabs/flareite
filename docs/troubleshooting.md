@@ -92,6 +92,18 @@ language extensions, which ask before running one: if you chose **Don't Allow**,
 - **Crashing.** A server that keeps exiting is restarted three times, then left stopped. The log
   has its error output. Changing its `[lsp]` settings, or reopening the folder, starts it again.
 
+## A program isn't found on the PATH
+
+Flareite finds programs (language servers, `git`, `node`, `cargo`) on the `PATH` it was started
+with. On Windows it adds any folder from the system's and user's **Path** that's missing, after
+the rest, so a `PATH` set in a terminal before starting Flareite keeps its order. The log says
+"added folders missing from PATH" when it did (the installer starts Flareite with the system's
+**Path** only).
+
+- **Installed it a moment ago?** Restart Flareite. A new terminal picks it up without one.
+- **Not on the Path at all?** Add its folder to your **Path** (Windows), or to the `PATH` your
+  shell profile sets, then restart Flareite.
+
 ## Flareite is slow or uses a lot of memory
 
 - **See what's busy.** Open **Developer: Toggle Performance Overlay**: it shows input-to-paint

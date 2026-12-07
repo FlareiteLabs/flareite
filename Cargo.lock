@@ -1644,6 +1644,7 @@ dependencies = [
  "flareite-extension-host",
  "flareite-extension-install",
  "flareite-lsp",
+ "flareite-process",
  "flareite-schema",
  "flareite-syntax",
  "flareite-tasks",
@@ -1787,6 +1788,7 @@ dependencies = [
  "rustix",
  "tracing",
  "win32job",
+ "windows-registry",
 ]
 
 [[package]]
@@ -1834,6 +1836,7 @@ dependencies = [
 name = "flareite-terminal"
 version = "0.1.0"
 dependencies = [
+ "flareite-process",
  "portable-pty",
  "rustix",
  "thiserror 2.0.21",

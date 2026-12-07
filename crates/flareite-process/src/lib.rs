@@ -10,10 +10,29 @@
 //! signalled while the process is unreaped (so its id can't have been
 //! reused); after a crash, long-running programs rely on their input
 //! closing.
+//!
+//! Programs are found on, and started with, the [search path](search_path),
+//! which on Windows adds the system's and user's `Path` folders that
+//! Flareite's own `PATH` lacks.
+
+mod search_path;
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+
+pub use crate::search_path::{latest_search_path, path_additions, search_path};
+
+/// Gives `command` the [search path](search_path) as its `PATH`, unless it
+/// sets its own or the search path is Flareite's own `PATH`.
+fn set_search_path(command: &mut Command) {
+  let sets_path = command
+    .get_envs()
+    .any(|(key, _)| search_path::is_path_key(key));
+  if let (false, Some(path)) = (sets_path, search_path::changed_path()) {
+    command.env("PATH", path);
+  }
+}
 
 pub struct ProcessGroup {
   child: Child,
@@ -23,6 +42,7 @@ pub struct ProcessGroup {
 
 impl ProcessGroup {
   pub fn spawn(command: &mut Command) -> io::Result<Self> {
+    set_search_path(command);
     #[cfg(windows)]
     {
       use std::os::windows::process::CommandExt;
@@ -96,7 +116,7 @@ fn job_for(child: &Child) -> Option<win32job::Job> {
   }
 }
 
-/// Finds `program` on the `PATH`, trying the usual executable extensions on
+/// Finds `program` on the [search path](search_path), trying the usual executable extensions on
 /// Windows (where npm installs programs as `.cmd` scripts). A path (with a
 /// folder) is returned as it is, and so is a program that isn't found, so
 /// starting it fails with "not found".
@@ -104,8 +124,8 @@ pub fn resolve_program(program: &str) -> PathBuf {
   find_on_path(program).unwrap_or_else(|| PathBuf::from(program))
 }
 
-/// Finds `program` on the `PATH`; `None` if it isn't there, or `program` is
-/// a path.
+/// Finds `program` on the [search path](search_path); `None` if it isn't
+/// there, or `program` is a path.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
   let path = Path::new(program);
   if path.components().count() > 1 {
@@ -116,7 +136,7 @@ pub fn find_on_path(program: &str) -> Option<PathBuf> {
   } else {
     &[""]
   };
-  let dirs = std::env::var_os("PATH")?;
+  let dirs = search_path()?;
   std::env::split_paths(&dirs).find_map(|dir| {
     extensions
       .iter()

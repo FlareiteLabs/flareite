@@ -117,6 +117,9 @@ wat = "1.262.0"
 # Job objects without unsafe code, so stopping a language server stops
 # everything it started.
 win32job = "2.0.3"
+# Reading the system's and user's Path without unsafe code. The version
+# hyper-util already uses.
+windows-registry = "0.6.1"
 # The version Tauri already uses.
 windows-version = "0.1.7"
 wit-component = { version = "0.262.0", default-features = false }

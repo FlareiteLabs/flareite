@@ -96,6 +96,16 @@ pub fn run() {
         elapsed_ms = commands::millis(launched_at.elapsed()),
         "backend initialized"
       );
+      // Started by the installer (or with an old environment), Flareite's
+      // PATH lacks some of the system's or user's: programs get them too.
+      let added = flareite_process::path_additions();
+      if !added.is_empty() {
+        tracing::info!(
+          count = added.len(),
+          folders = ?added,
+          "added folders missing from PATH"
+        );
+      }
       let settings = settings::SettingsState::load(app.path().app_config_dir().ok());
       app
         .state::<editor::EditorState>()

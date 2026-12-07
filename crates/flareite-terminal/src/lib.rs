@@ -217,6 +217,11 @@ impl Terminal {
     if let Some(cwd) = &options.cwd {
       command.cwd(cwd);
     }
+    // Flareite's search path, so a PATH set before starting Flareite keeps
+    // its order (on Windows the pty would otherwise use the registry's).
+    if let Some(path) = flareite_process::latest_search_path() {
+      command.env("PATH", path);
+    }
     for (key, value) in &options.env {
       command.env(key, value);
     }

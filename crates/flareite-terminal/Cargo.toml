@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+flareite-process = { workspace = true }
 portable-pty = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
