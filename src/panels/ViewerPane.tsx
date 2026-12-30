@@ -16,7 +16,13 @@ import type { ItemId } from '../dock/model'
 import { getPreviewImage, openViewer } from '../ipc/extensions'
 import { extensionsStore } from '../state/extensions'
 import { useStore } from '../state/store'
-import { fileVersions, showFileTab, viewerOpened, viewersFor } from '../state/viewers'
+import {
+  fileVersions,
+  showFileTab,
+  viewerOpened,
+  viewersFor,
+  watchFileChanges,
+} from '../state/viewers'
 import { PreviewDocument, useContent } from './PreviewPane'
 import { WebviewFrame } from './WebviewFrame'
 import './PreviewPane.css'
@@ -114,6 +120,7 @@ function ExtensionViewer({ item, viewer, path }: { item: ItemId; viewer: string;
   // Its title, even while the extension can't be used.
   const contribution = extension?.contributions.viewers.find(declared => declared.fullId === viewer)
   const unavailable = unavailableReason(extension?.state)
+  useEffect(() => watchFileChanges([path]), [path])
   const version = useStore(fileVersions)[path] ?? 0
   const [id, setId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)

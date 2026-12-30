@@ -9,7 +9,7 @@
 //! update the index incrementally, refresh the explorer, and reload open
 //! documents that have no unsaved changes.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -18,8 +18,8 @@ use flareite_tasks::{Priority, TaskHandle};
 use flareite_text::{SearchQuery, TextSnapshot};
 use flareite_workspace::{
   DecodeOptions, DirEntry, EntryKind, ExcludeFilter, FileIndex, FileMatches, FileStamp,
-  SearchLimits, SearchScope, SearchSummary, WorkspaceWatcher, create_entry, list_directory,
-  load_text_file_with, scan_files, search_workspace, split_patterns,
+  IgnoreCheck, SearchLimits, SearchScope, SearchSummary, WorkspaceWatcher, create_entry,
+  list_directory, load_text_file_with, scan_files, search_workspace, split_patterns,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -436,19 +436,27 @@ fn on_files_changed(app: &AppHandle, root: &Path, changed: Vec<PathBuf>) {
     found.index.clone()
   };
 
-  index
-    .write()
-    .unwrap_or_else(PoisonError::into_inner)
-    .update(&changed, &exclude);
+  // A build writes thousands of files in one batch, nearly all in an
+  // ignored folder: each check lists a folder once for the whole batch.
+  {
+    let mut check = IgnoreCheck::new(root, Some(&exclude));
+    index
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .update_with(&changed, &exclude, &mut check);
+  }
   if let Some(host) = app.state::<ExtensionsState>().host() {
-    host.files_changed(&changed);
+    let mut check = IgnoreCheck::new(root, None);
+    let ignored: BTreeSet<PathBuf> = changed
+      .iter()
+      .filter_map(|path| check.left_out_at(path))
+      .collect();
+    host.files_changed(&changed, &ignored.into_iter().collect::<Vec<_>>());
   }
   // A folder's settings, changed by another program (or saved here, which
   // applied them already).
-  if changed
-    .iter()
-    .any(|path| crate::settings::is_folder_settings_file(app, path))
-  {
+  let settings_files = crate::settings::folder_settings_files(app);
+  if changed.iter().any(|path| settings_files.contains(path)) {
     let _ = crate::settings::folder_changed(app, false);
   }
   if let Some(workspace_file) = app.state::<WorkspaceState>().file()
@@ -475,8 +483,15 @@ fn on_files_changed(app: &AppHandle, root: &Path, changed: Vec<PathBuf>) {
   );
 
   // Reloading reads files, so it runs on the worker pool rather than the
-  // watcher's thread. A newer change to the same file replaces a queued reload.
-  for path in changed {
+  // watcher's thread, for open files only: a build changes thousands of
+  // others. A newer change to the same file replaces a queued reload.
+  let open: HashSet<PathBuf> = app
+    .state::<EditorState>()
+    .lock()
+    .documents()
+    .filter_map(|document| document.path().map(Path::to_path_buf))
+    .collect();
+  for path in changed.into_iter().filter(|path| open.contains(path)) {
     let task_app = app.clone();
     app.state::<Perf>().scheduler.spawn(
       "reload-changed-file",

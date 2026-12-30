@@ -544,6 +544,12 @@ watch, and watches stop with the extension.
 
 - **Inside the open folder**, watching needs `files_read`, `.git` included, and lasts while the
   folder is open. It uses the changes Flareite watches for anyway.
+- **Without ignored files** (API 2.8): `workspace::watch_unignored(path)` leaves out changes to
+  files that ignore rules leave out (`.gitignore`, `.ignore`, git's excludes), so a build writing
+  thousands of files in `target/` or `node_modules/` doesn't wake the extension, unless the
+  watched path is itself in the ignored folder. Use it unless the extension needs ignored files
+  (a generated `sourcemap.json`, say). Outside the open folders it watches everything, as
+  `watch` does.
 - **Outside it** needs `processes`, whose programs could read the path anyway. Git uses this for
   the `.git` folder of a repository the open folder is inside.
 - At most 32 watches.
@@ -2596,7 +2602,7 @@ message saying so. Rust on `wasm32-unknown-unknown` is the supported path for no
 
 ## Versioning
 
-The WIT package is versioned: `flareite:extension@2.7.0`, `api_version = "2"`. Its history is in
+The WIT package is versioned: `flareite:extension@2.8.0`, `api_version = "2"`. Its history is in
 the API's [CHANGELOG](../crates/flareite-extension-api/CHANGELOG.md).
 
 - **Additions** arrive as minor versions of the package (2.1, 2.2, ...), and Wasmtime links

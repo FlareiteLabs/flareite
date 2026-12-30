@@ -5,6 +5,16 @@ Minor versions add to a major one; components built against an older minor versi
 major version is a new `api_version`, and Flareite loads one. See `docs/extensions.md`
 (Versioning).
 
+## 2.8.0
+
+[ADR 0066](../../docs/adr/0066-file-changes-during-builds.md). Adds only: extensions built
+against 2.0 through 2.7 load unchanged.
+
+- **Watches without ignored files:** `workspace::watch-unignored(path)` is `watch` without the
+  changes to files that ignore rules leave out (`.gitignore`, `.ignore`, and git's excludes),
+  such as a build's output in `target/`, unless the watched path is in the ignored folder.
+  Outside the open folders it's `watch`.
+
 ## 2.7.0
 
 [ADR 0065](../../docs/adr/0065-optional-exports-for-definitions-and-references.md). Adds only:

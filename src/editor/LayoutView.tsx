@@ -57,7 +57,7 @@ import {
   type LayoutTabState,
 } from '../state/layouts'
 import { useStore } from '../state/store'
-import { fileVersions } from '../state/viewers'
+import { fileVersions, watchFileChanges } from '../state/viewers'
 import { documentVersions, documentsStore } from '../state/documents'
 import { FilePageFrame, WebviewFrame } from '../panels/WebviewFrame'
 import { hideWebPage, moveWebPage, showWebPage, type WebPageBounds } from '../ipc/extensions'
@@ -193,6 +193,11 @@ function LayoutBody({
       ),
     [spec],
   )
+  const folderKey = pageFolders.join('\n')
+  useEffect(
+    () => (folderKey === '' ? undefined : watchFileChanges(folderKey.split('\n'))),
+    [folderKey],
+  )
   const versions = useStore(fileVersions)
   const edits = useStore(documentVersions)
   const { documents: listed } = useStore(documentsStore)
@@ -212,9 +217,7 @@ function LayoutBody({
     const edited = [...paths]
       .filter(([id, path]) => inFolders(path) && edits[id] !== undefined)
       .map(([id]) => `${id}@${edits[id]}`)
-    const changed = Object.entries(versions)
-      .filter(([path]) => inFolders(path))
-      .map(([path, version]) => `${path}:${version}`)
+    const changed = pageFolders.map(folder => `${folder}:${versions[folder] ?? 0}`)
     return [...edited, ...changed].join('|')
   }, [versions, edits, listed, state.documents, pageFolders])
   const firstWatched = useRef(watched)

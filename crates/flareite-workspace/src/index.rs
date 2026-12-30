@@ -11,7 +11,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::filters::{ExcludeFilter, to_slash};
-use crate::tree::non_ignored_children;
+use crate::ignored::IgnoreCheck;
 
 /// Most files indexed. Larger workspaces are indexed partially.
 pub const MAX_INDEXED_FILES: usize = 200_000;
@@ -108,6 +108,19 @@ impl FileIndex {
   /// Applies file-change notifications for `paths` (absolute): new files and
   /// directories are added, deleted ones removed.
   pub fn update(&mut self, paths: &[PathBuf], exclude: &ExcludeFilter) {
+    let root = self.root.clone();
+    self.update_with(paths, exclude, &mut IgnoreCheck::new(&root, Some(exclude)));
+  }
+
+  /// [`Self::update`] deciding what's left out with `check`, made for this
+  /// index's root with `exclude`, to share its listings with other users
+  /// of the same batch of changes.
+  pub fn update_with(
+    &mut self,
+    paths: &[PathBuf],
+    exclude: &ExcludeFilter,
+    check: &mut IgnoreCheck<'_>,
+  ) {
     let never = AtomicBool::new(false);
     for path in paths {
       let Ok(relative) = path.strip_prefix(&self.root) else {
@@ -118,7 +131,7 @@ impl FileIndex {
       }
       let key = to_slash(relative);
       self.remove_tree(&key);
-      if !path.exists() || is_excluded_or_ignored(&self.root, path, exclude) {
+      if !path.exists() || check.is_left_out(path) {
         continue;
       }
       if path.is_dir() {
@@ -234,20 +247,6 @@ impl FileIndex {
       self.files.remove(&path);
     }
   }
-}
-
-fn is_excluded_or_ignored(root: &Path, path: &Path, exclude: &ExcludeFilter) -> bool {
-  let mut current = path;
-  while let Some(parent) = current.parent() {
-    if exclude.is_excluded(root, current) || !non_ignored_children(parent).contains(current) {
-      return true;
-    }
-    if parent == root {
-      return false;
-    }
-    current = parent;
-  }
-  false
 }
 
 fn char_to_utf16_indices(text: &str, char_indices: &[u32]) -> Vec<u32> {

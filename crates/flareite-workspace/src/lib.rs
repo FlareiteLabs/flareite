@@ -10,6 +10,7 @@ mod encoding;
 mod entries;
 mod file;
 mod filters;
+mod ignored;
 mod index;
 mod paths;
 mod replace;
@@ -27,6 +28,7 @@ pub use file::{
   write_file_atomically,
 };
 pub use filters::{ExcludeFilter, FilterError, split_patterns, to_slash};
+pub use ignored::IgnoreCheck;
 pub use index::{FileIndex, FileMatch, MAX_INDEXED_FILES, files_in, scan_files};
 pub use paths::normalize_path;
 pub use replace::{MatchAt, Replacements, match_at, replacements};

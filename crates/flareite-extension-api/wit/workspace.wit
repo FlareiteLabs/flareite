@@ -1,4 +1,4 @@
-package flareite:extension@2.7.0;
+package flareite:extension@2.8.0;
 
 /// The folders open in the editor, whether the user trusts them, and
 /// changes to files on disk.
@@ -78,6 +78,13 @@ interface workspace {
   /// while that folder is open, `.git` included. A path outside them needs
   /// `processes` (which can read it anyway). At most 32 watches.
   watch: func(path: string) -> result<u64, file-error>;
+
+  /// `watch`, without changes to files that ignore rules leave out
+  /// (`.gitignore`, `.ignore`, and git's excludes, as the explorer dims
+  /// them), such as a build's output in `target/` (2.8). Changes in an
+  /// ignored folder still come if the watched path is in it. Outside the
+  /// open folders it's `watch`.
+  watch-unignored: func(path: string) -> result<u64, file-error>;
 
   /// Stops a watch. Watches also stop when the extension does.
   unwatch: func(watch: u64);

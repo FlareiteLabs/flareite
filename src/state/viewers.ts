@@ -82,13 +82,68 @@ export function showFileTab(tab: FileTab): void {
   handler?.(tab.path, tab)
 }
 
-/** Bumped per path when the file changes on disk, so its viewer reloads. */
+/**
+ * Bumped per watched file or folder (see `watchFileChanges`) when it, or
+ * something in it, changes on disk, so what shows it reloads. Only watched
+ * paths are kept: a build changes thousands of others.
+ */
 export const fileVersions = createStore<Readonly<Record<string, number>>>({})
 
+/** How many watch each path. */
+const watchers = new Map<string, number>()
+
+/**
+ * Watches files or folders for `fileVersions`, until the returned function
+ * is called.
+ */
+export function watchFileChanges(paths: readonly string[]): () => void {
+  for (const path of paths) {
+    watchers.set(path, (watchers.get(path) ?? 0) + 1)
+  }
+  return () => {
+    const gone: string[] = []
+    for (const path of paths) {
+      const count = (watchers.get(path) ?? 1) - 1
+      if (count > 0) {
+        watchers.set(path, count)
+      } else {
+        watchers.delete(path)
+        gone.push(path)
+      }
+    }
+    if (gone.some(path => path in fileVersions.get())) {
+      fileVersions.update(versions => {
+        const next = { ...versions }
+        for (const path of gone) {
+          delete next[path]
+        }
+        return next
+      })
+    }
+  }
+}
+
+/** Whether `path` is `watched` or in it. */
+function within(path: string, watched: string): boolean {
+  return (
+    path.startsWith(watched) &&
+    (path.length === watched.length ||
+      path[watched.length] === '/' ||
+      path[watched.length] === '\\')
+  )
+}
+
 export function filesChanged(paths: readonly string[]): void {
+  if (watchers.size === 0) {
+    return
+  }
+  const bumped = [...watchers.keys()].filter(watched => paths.some(path => within(path, watched)))
+  if (bumped.length === 0) {
+    return
+  }
   fileVersions.update(versions => {
     const next = { ...versions }
-    for (const path of paths) {
+    for (const path of bumped) {
       next[path] = (next[path] ?? 0) + 1
     }
     return next

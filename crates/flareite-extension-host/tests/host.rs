@@ -2208,7 +2208,7 @@ fn watched_files_report_their_changes() {
   assert_eq!(s.fake.wait_for_message("watch:"), "watch: ok");
   let changed = folder.join("a.txt");
   s.host
-    .files_changed(&[changed.clone(), PathBuf::from("/elsewhere/b.txt")]);
+    .files_changed(&[changed.clone(), PathBuf::from("/elsewhere/b.txt")], &[]);
   assert_eq!(
     s.fake.wait_for_message("changed:"),
     format!("changed: {}", changed.display())
@@ -2222,6 +2222,51 @@ fn watched_files_report_their_changes() {
   std::fs::write(outside.join("c.txt"), "c").expect("write");
   let message = s.fake.wait_for_message("changed:");
   assert!(message.contains("c.txt"), "{message}");
+}
+
+#[test]
+fn unignored_watches_leave_out_ignored_files() {
+  let s = programs(&[Permission::FilesRead]);
+  let folder = open_folder(&s);
+  s.host.load();
+  let target = folder.join("target");
+  std::fs::create_dir_all(target.join("debug")).expect("creates");
+
+  run_programs(&s, "watchUnignored", Some(folder.display().to_string()));
+  assert_eq!(
+    s.fake.wait_for_message("watchUnignored:"),
+    "watchUnignored: ok"
+  );
+  let source = folder.join("main.rs");
+  let built = target.join("debug").join("app.exe");
+  s.host.files_changed(
+    &[source.clone(), built.clone()],
+    std::slice::from_ref(&target),
+  );
+  assert_eq!(
+    s.fake.wait_for_message("changed:"),
+    format!("changed: {}", source.display())
+  );
+
+  // Only ignored files changed: nothing to hear.
+  s.host
+    .files_changed(std::slice::from_ref(&built), std::slice::from_ref(&target));
+  // A watch inside the ignored folder hears of its changes.
+  run_programs(
+    &s,
+    "watchUnignored",
+    Some(target.join("debug").display().to_string()),
+  );
+  assert_eq!(
+    s.fake.wait_for_message("watchUnignored:"),
+    "watchUnignored: ok"
+  );
+  s.host
+    .files_changed(std::slice::from_ref(&built), &[target]);
+  assert_eq!(
+    s.fake.wait_for_message("changed:"),
+    format!("changed: {}", built.display())
+  );
 }
 
 #[test]
@@ -2396,11 +2441,11 @@ fn extensions_start_when_the_open_folder_has_their_files() {
   std::fs::create_dir(folder.join("nested")).expect("folder");
   let nested = folder.join("nested").join("a.marker");
   std::fs::write(&nested, "").expect("file");
-  s.host.files_changed(&[nested]);
+  s.host.files_changed(&[nested], &[]);
   assert_eq!(state_of(&s.host).0, ExtensionState::Inactive);
   let marker = folder.join("b.marker");
   std::fs::write(&marker, "").expect("file");
-  s.host.files_changed(&[marker]);
+  s.host.files_changed(&[marker], &[]);
   wait_for_state(&s, ExtensionState::Active);
 
   // Already there when the extension loads.

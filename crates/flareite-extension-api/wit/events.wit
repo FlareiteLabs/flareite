@@ -1,4 +1,4 @@
-package flareite:extension@2.7.0;
+package flareite:extension@2.8.0;
 
 /// What the extension hears of through `handle-event`.
 ///

@@ -13,7 +13,7 @@ mod layout_tabs;
 
 pub use layout_tabs::LayoutView;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -310,6 +310,9 @@ struct Watch {
   extension: String,
   generation: u64,
   path: PathBuf,
+  /// Leaves out changes in what ignore rules leave out, unless the watched
+  /// path is in it (`watch-unignored`, 2.8).
+  unignored: bool,
   /// For a path outside the open folder, its own watcher. Paths inside it
   /// get the workspace's changes ([`ExtensionHost::files_changed`]).
   own_watcher: Option<flareite_workspace::WorkspaceWatcher>,
@@ -766,13 +769,16 @@ impl Shared {
   }
 
   /// Starts watching `path` (resolved) for an extension. A path outside
-  /// the open folder (`outside`) gets a watcher of its own.
+  /// the open folder (`outside`) gets a watcher of its own. `unignored`
+  /// leaves out changes in what ignore rules leave out (inside the open
+  /// folder).
   pub fn add_watch(
     &self,
     extension: &str,
     generation: u64,
     path: PathBuf,
     outside: bool,
+    unignored: bool,
   ) -> Result<u64, String> {
     let id = {
       let mut state = self.lock();
@@ -791,7 +797,7 @@ impl Shared {
       let shared = self.me.clone();
       let watcher = flareite_workspace::WorkspaceWatcher::new(&path, move |changed| {
         if let Some(shared) = shared.upgrade() {
-          shared.dispatch_changes(&changed, |watch| watch.id == id);
+          shared.dispatch_changes(&changed, &[], |watch| watch.id == id);
         }
       })
       .map_err(|error| error.to_string())?;
@@ -804,6 +810,7 @@ impl Shared {
       extension: extension.to_owned(),
       generation,
       path,
+      unignored,
       own_watcher: watcher,
     });
     Ok(id)
@@ -817,14 +824,34 @@ impl Shared {
   }
 
   /// Runs the commands of the watches `which` picks for the `changed`
-  /// paths under them.
-  fn dispatch_changes(&self, changed: &[PathBuf], which: impl Fn(&Watch) -> bool) {
+  /// paths under them. Paths in one of the `ignored` folders or files (the
+  /// topmost that ignore rules leave out) go only to watches that take
+  /// them: those not `unignored`, and those watching inside it.
+  fn dispatch_changes(
+    &self,
+    changed: &[PathBuf],
+    ignored: &[PathBuf],
+    which: impl Fn(&Watch) -> bool,
+  ) {
+    let ignored: HashSet<&Path> = ignored.iter().map(PathBuf::as_path).collect();
+    let changed: Vec<(&PathBuf, Option<&Path>)> = changed
+      .iter()
+      .map(|path| {
+        let under = (!ignored.is_empty())
+          .then(|| path.ancestors().find(|folder| ignored.contains(folder)))
+          .flatten();
+        (path, under)
+      })
+      .collect();
     let state = self.lock();
     for watch in state.watches.iter().filter(|watch| which(watch)) {
       let mut paths: Vec<String> = changed
         .iter()
-        .filter(|path| path.starts_with(&watch.path))
-        .map(|path| path.display().to_string())
+        .filter(|(path, under)| {
+          path.starts_with(&watch.path)
+            && (!watch.unignored || under.is_none_or(|folder| watch.path.starts_with(folder)))
+        })
+        .map(|(path, _)| path.display().to_string())
         .collect();
       if paths.is_empty() {
         continue;
@@ -3599,13 +3626,28 @@ impl ExtensionHost {
   }
 
   /// Files in the open folder changed on disk: runs the commands of
-  /// extensions watching them.
-  pub fn files_changed(&self, changed: &[PathBuf]) {
+  /// extensions watching them. `ignored` are the topmost folders and files
+  /// that ignore rules leave out with changes in them (such as `target`),
+  /// for watches that leave them out.
+  pub fn files_changed(&self, changed: &[PathBuf], ignored: &[PathBuf]) {
     self
       .shared
-      .dispatch_changes(changed, |watch| watch.own_watcher.is_none());
-    // Created files may be what an extension starts for. (1.17)
-    self.start_for_folder(Some(changed));
+      .dispatch_changes(changed, ignored, |watch| watch.own_watcher.is_none());
+    // Created files may be what an extension starts for (1.17), though not
+    // a build's output.
+    if ignored.is_empty() {
+      self.start_for_folder(Some(changed));
+    } else {
+      let ignored: HashSet<&Path> = ignored.iter().map(PathBuf::as_path).collect();
+      let kept: Vec<PathBuf> = changed
+        .iter()
+        .filter(|path| !path.ancestors().any(|folder| ignored.contains(folder)))
+        .cloned()
+        .collect();
+      if !kept.is_empty() {
+        self.start_for_folder(Some(&kept));
+      }
+    }
   }
 
   /// The open folder, or whether it's trusted, changed: tells running

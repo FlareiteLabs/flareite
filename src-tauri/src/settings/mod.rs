@@ -1383,12 +1383,23 @@ pub fn saved(app: &AppHandle, path: &Path) -> Result<(), CommandError> {
 /// Whether `path` is an open folder's settings file, or the workspace's
 /// file.
 pub fn is_folder_settings_file(app: &AppHandle, path: &Path) -> bool {
+  folder_settings_files(app).iter().any(|file| file == path)
+}
+
+/// The open folders' settings files and the workspace's file, to compare
+/// many paths with.
+pub fn folder_settings_files(app: &AppHandle) -> Vec<PathBuf> {
   let workspace = app.state::<crate::workspace::WorkspaceState>();
-  workspace.file().as_deref() == Some(path)
-    || workspace
-      .roots()
-      .iter()
-      .any(|root| crate::paths::normalize(&folder::file_of(root)) == path)
+  workspace
+    .file()
+    .into_iter()
+    .chain(
+      workspace
+        .roots()
+        .iter()
+        .map(|root| crate::paths::normalize(&folder::file_of(root))),
+    )
+    .collect()
 }
 
 fn apply(app: &AppHandle, previous: &Settings, settings: &Settings, announce: bool) {

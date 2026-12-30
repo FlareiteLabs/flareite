@@ -280,7 +280,12 @@ timestamp granularity and with the same length isn't detected.
   with match positions for highlighting.
 - **File watching** (`notify` with a 250 ms debounce) keeps everything current incrementally. The
   index adds and removes only the changed paths, the explorer re-lists only the loaded directories
-  that changed, and open documents react:
+  that changed, and open documents react. A build changes thousands of files per batch, nearly all
+  ignored, so a batch is handled at once ([ADR 0066](adr/0066-file-changes-during-builds.md)):
+  what's ignored is decided from the top down with each folder listed once
+  (`flareite_workspace::IgnoreCheck`), only open files are queued to reload, extensions' watches
+  made with `watch-unignored` don't hear of ignored files, and the frontend bumps versions only of
+  the files and folders a viewer or layout shows. Open documents:
   - unchanged stamp (Flareite's own save): ignored;
   - **clean** document: reloaded in place;
   - **dirty** document: left untouched, and the user is told that saving will ask before
@@ -912,6 +917,8 @@ and API 2's in [ADR 0051](adr/0051-extension-api-2.md).
   (`Shared::collect_diagnostics`).
 - **Watching** (`workspace.rs`). Watches inside the open folder use the app's workspace watcher
   (`ExtensionHost::files_changed`); a path outside it gets a `WorkspaceWatcher` of its own.
+  The app passes each batch's topmost ignored folders and files with it, and a watch made with
+  `watch-unignored` (2.8) gets no paths in them unless it watches inside one.
   Changes for a watch whose `files-changed` event is still queued merge into it.
 - **Explorer marks** (`marks.rs`) are kept per extension, replaced whole, and fetched by the
   frontend on `FileMarksChanged`; colors are sent as theme tokens (`<extension id>.<name>`) the

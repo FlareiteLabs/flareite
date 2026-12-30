@@ -49,6 +49,10 @@ id = "test.programs.watch"
 title = "Watch the Argument"
 
 [[commands]]
+id = "test.programs.watchUnignored"
+title = "Watch the Argument without Ignored Files"
+
+[[commands]]
 id = "test.programs.mark"
 title = "Mark the Argument"
 

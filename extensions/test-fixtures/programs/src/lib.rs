@@ -144,6 +144,13 @@ impl Extension for Programs {
           result.map(|_| "ok").unwrap_or("failed")
         ));
       }
+      "watchUnignored" => {
+        let result = workspace::watch_unignored(&argument);
+        report(format!(
+          "watchUnignored: {}",
+          result.map(|_| "ok").unwrap_or("failed")
+        ));
+      }
       "mark" => {
         let result = explorer::set_file_marks(&[mark(argument, "modified")]);
         report(format!("mark: {result:?}"));

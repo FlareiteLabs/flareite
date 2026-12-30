@@ -162,6 +162,22 @@ impl Host for StoreState {
   }
 
   fn watch(&mut self, path: String) -> Result<u64, FileError> {
+    self.start_watch(path, false)
+  }
+
+  fn watch_unignored(&mut self, path: String) -> Result<u64, FileError> {
+    self.start_watch(path, true)
+  }
+
+  fn unwatch(&mut self, watch: u64) {
+    if let Ok(shared) = self.api.shared() {
+      shared.remove_watch(self.api.extension_id(), watch);
+    }
+  }
+}
+
+impl StoreState {
+  fn start_watch(&mut self, path: String, unignored: bool) -> Result<u64, FileError> {
     let api = &self.api;
     let shared = api
       .shared()
@@ -190,7 +206,13 @@ impl Host for StoreState {
       return Err(FileError::PermissionDenied(name.into()));
     }
     shared
-      .add_watch(api.extension_id(), api.generation(), resolved, !inside)
+      .add_watch(
+        api.extension_id(),
+        api.generation(),
+        resolved,
+        !inside,
+        unignored,
+      )
       .map_err(|message| {
         if message.starts_with("at most") {
           FileError::TooLarge(message)
@@ -198,12 +220,6 @@ impl Host for StoreState {
           FileError::Failed(message)
         }
       })
-  }
-
-  fn unwatch(&mut self, watch: u64) {
-    if let Ok(shared) = self.api.shared() {
-      shared.remove_watch(self.api.extension_id(), watch);
-    }
   }
 }
 
