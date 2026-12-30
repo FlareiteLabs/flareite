@@ -5,6 +5,22 @@ Minor versions add to a major one; components built against an older minor versi
 major version is a new `api_version`, and Flareite loads one. See `docs/extensions.md`
 (Versioning).
 
+## 2.7.0
+
+[ADR 0065](../../docs/adr/0065-optional-exports-for-definitions-and-references.md). Adds only:
+extensions built against 2.0 through 2.6 load unchanged, without the new exports.
+
+- **Go to Definition and Find References from extensions:** the optional exports
+  `provide-definition(location-request) -> result<option<location>, string>` and
+  `provide-references(location-request) -> result<option<list<location>>, string>`, declared with
+  `[[definition_providers]]` and `[[reference_providers]]` (`languages`). A `location` is an
+  absolute path and a range, so a name can be found in another file. They're asked when no
+  language server can answer, before the language's symbol query. The SDK's defaults answer
+  `None`.
+- **Optional exports:** the WIT's `extension` world is now `extension-base` (the exports of 2.0
+  through 2.6, which Flareite requires) plus the exports added since, which Flareite looks up
+  and does without. Extensions still build against `extension`.
+
 ## 2.6.0
 
 [ADR 0063](../../docs/adr/0063-workspaces-of-several-folders.md). Adds only: extensions built

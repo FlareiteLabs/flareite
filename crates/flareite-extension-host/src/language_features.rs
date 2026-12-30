@@ -1,20 +1,24 @@
-//! Completion, hover, text inserted as characters are typed, formatting,
-//! and code actions from extensions' code: calling the world's `provide-*`
-//! functions of the extensions whose manifests declare providers for a
-//! document's language, and checking their answers.
+//! Completion, hover, definitions and references, text inserted as
+//! characters are typed, formatting, and code actions from extensions'
+//! code: calling the world's `provide-*` functions of the extensions whose
+//! manifests declare providers for a document's language, and checking
+//! their answers.
 //!
 //! The editor waits a moment for each answer ([`ExtensionHost::complete`],
-//! [`ExtensionHost::hover`], [`ExtensionHost::auto_insert`],
+//! [`ExtensionHost::hover`], [`ExtensionHost::definition`],
+//! [`ExtensionHost::references`], [`ExtensionHost::auto_insert`],
 //! [`ExtensionHost::format`], [`ExtensionHost::code_actions`]); one that
 //! comes later is dropped, and the user can ask again.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use flareite_core::DocumentId;
 
 use crate::bindings::flareite::extension::language_features::{
   AutoInsertRequest, CodeActionRequest, CompletionItem as WitItem, CompletionKind as WitKind,
-  CompletionRequest, FormattingRequest, Host, HoverRequest,
+  CompletionRequest, FormattingRequest, Host, HoverRequest, Location as WitLocation,
+  LocationRequest,
 };
 use crate::bindings::flareite::extension::types::{
   ApiError, Position, Range as WitRange, TextEdit as WitEdit,
@@ -44,6 +48,16 @@ const FORMAT_TIME: Duration = Duration::from_secs(5);
 pub const MAX_EDITS: usize = 10_000;
 /// Most code actions one provider offers at once.
 const MAX_CODE_ACTIONS: usize = 100;
+/// Most references one provider answers with.
+pub const MAX_REFERENCES: usize = 10_000;
+
+fn location_request(at: FeatureRequest) -> LocationRequest {
+  LocationRequest {
+    document: at.document.get(),
+    version: at.version,
+    position: at.position(),
+  }
+}
 
 /// Where a request is: a document at a version, and a place in it (a line,
 /// and a column in UTF-8 bytes).
@@ -83,6 +97,33 @@ impl ProvidedRange {
         column: self.end.1,
       },
     }
+  }
+}
+
+/// A range of a file an extension pointed to: a definition, or a
+/// reference. The range is in the file's text as the extension read it (an
+/// open file's document).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvidedLocation {
+  pub path: PathBuf,
+  pub range: ProvidedRange,
+}
+
+impl ProvidedLocation {
+  fn from_wit(location: WitLocation) -> Result<Self, String> {
+    let path = PathBuf::from(&location.path);
+    if location.path.len() > 4096 || !path.is_absolute() {
+      return Err(format!("{:?} isn't an absolute path", location.path));
+    }
+    let start = (location.range.start.line, location.range.start.column);
+    let end = (location.range.end.line, location.range.end.column);
+    if end < start {
+      return Err("a range ends before it starts".into());
+    }
+    Ok(Self {
+      path,
+      range: ProvidedRange { start, end },
+    })
   }
 }
 
@@ -420,6 +461,63 @@ impl ExtensionHost {
       }
     }
     hovers
+  }
+
+  /// Whether a loaded extension finds definitions in documents of
+  /// `language`.
+  pub fn defines(&self, language: &str) -> bool {
+    !self
+      .providers(|manifest| manifest.contributions.defines(language))
+      .is_empty()
+  }
+
+  /// Whether a loaded extension finds references in documents of
+  /// `language`.
+  pub fn finds_references(&self, language: &str) -> bool {
+    !self
+      .providers(|manifest| manifest.contributions.finds_references(language))
+      .is_empty()
+  }
+
+  /// Asks the definition providers for documents of `language`, in turn,
+  /// where the name at `at` is defined: the first that knows. Blocks as
+  /// [`Self::complete`] does.
+  pub fn definition(&self, language: &str, at: FeatureRequest) -> Option<ProvidedLocation> {
+    let extensions = self.providers(|manifest| manifest.contributions.defines(language));
+    extensions.into_iter().find_map(|extension| {
+      let request = location_request(at);
+      match self.ask(&extension, Request::Definition(request), ANSWER_TIME)? {
+        Answer::Definition(Some(location)) => ProvidedLocation::from_wit(location)
+          .inspect_err(|error| tracing::debug!(%extension, %error, "a definition was refused"))
+          .ok(),
+        _ => None,
+      }
+    })
+  }
+
+  /// Asks the reference providers for documents of `language`, in turn,
+  /// where the name at `at` is used: the first that knows, at most
+  /// [`MAX_REFERENCES`]. `None` when none does. Blocks as
+  /// [`Self::complete`] does.
+  pub fn references(&self, language: &str, at: FeatureRequest) -> Option<Vec<ProvidedLocation>> {
+    let extensions = self.providers(|manifest| manifest.contributions.finds_references(language));
+    extensions.into_iter().find_map(|extension| {
+      let request = location_request(at);
+      match self.ask(&extension, Request::References(request), ANSWER_TIME)? {
+        Answer::References(Some(locations)) => Some(
+          locations
+            .into_iter()
+            .take(MAX_REFERENCES)
+            .filter_map(|location| {
+              ProvidedLocation::from_wit(location)
+                .inspect_err(|error| tracing::debug!(%extension, %error, "a reference was refused"))
+                .ok()
+            })
+            .collect(),
+        ),
+        _ => None,
+      }
+    })
   }
 
   /// The loaded extensions that format documents of `language`, in the

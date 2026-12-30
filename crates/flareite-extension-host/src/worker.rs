@@ -18,13 +18,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wasmtime::Store;
+use wasmtime::component::{Instance, TypedFunc};
 
 use crate::api::ApiContext;
 use crate::bindings::Extension;
 use crate::bindings::flareite::extension::events::Event as WitEvent;
 use crate::bindings::flareite::extension::language_features::{
   AutoInsertRequest, CodeAction, CodeActionRequest, CompletionItem, CompletionRequest,
-  FormattingRequest, HoverRequest, Insertion,
+  FormattingRequest, HoverRequest, Insertion, Location, LocationRequest,
 };
 use crate::bindings::flareite::extension::links::LinkRequest;
 use crate::bindings::flareite::extension::processes::{OutputLine, ProcessLines};
@@ -68,6 +69,10 @@ pub enum Request {
   Original(String),
   ChangeOriginal(Applied),
   OpenLink(LinkRequest),
+  /// (2.7)
+  Definition(LocationRequest),
+  /// (2.7)
+  References(LocationRequest),
 }
 
 impl Request {
@@ -83,6 +88,8 @@ impl Request {
       Self::Original(_) => "Finding an original",
       Self::ChangeOriginal(_) => "Changing an original",
       Self::OpenLink(_) => "Opening a link",
+      Self::Definition(_) => "Finding a definition",
+      Self::References(_) => "Finding references",
     }
   }
 }
@@ -100,6 +107,36 @@ pub enum Answer {
   OriginalChanged,
   /// Whether it opened the link.
   OpenedLink(bool),
+  /// `None` when the extension doesn't know, or was built before 2.7.
+  Definition(Option<Location>),
+  References(Option<Vec<Location>>),
+}
+
+type DefinitionFunc = TypedFunc<(LocationRequest,), (Result<Option<Location>, String>,)>;
+type ReferencesFunc = TypedFunc<(LocationRequest,), (Result<Option<Vec<Location>>, String>,)>;
+
+/// The exports the `extension` world adds to `extension-base` since 2.0,
+/// where the component has them: an extension built against an older 2.x
+/// doesn't, and still loads.
+pub struct Optional {
+  definition: Option<DefinitionFunc>,
+  references: Option<ReferencesFunc>,
+}
+
+impl Optional {
+  /// Finds them in `instance`. One there with another type is an error.
+  fn find(store: &mut Store<StoreState>, instance: &Instance) -> wasmtime::Result<Self> {
+    Ok(Self {
+      definition: match instance.get_func(&mut *store, "provide-definition") {
+        Some(func) => Some(func.typed(&mut *store)?),
+        None => None,
+      },
+      references: match instance.get_func(&mut *store, "provide-references") {
+        Some(func) => Some(func.typed(&mut *store)?),
+        None => None,
+      },
+    })
+  }
 }
 
 /// Why a worker stopped running its extension.
@@ -673,8 +710,11 @@ fn run(shared: &Weak<Shared>, setup: &Setup) -> Result<(), Failure> {
   store.limiter(|state| &mut state.limiter);
   Runtime::watch(&mut store);
 
-  let extension = guarded(&mut store, budgets.activation, "Starting", |store| {
-    Extension::instantiate(&mut *store, &component, runtime.linker())
+  let (extension, optional) = guarded(&mut store, budgets.activation, "Starting", |store| {
+    let instance = runtime.linker().instantiate(&mut *store, &component)?;
+    let extension = Extension::new(&mut *store, &instance)?;
+    let optional = Optional::find(store, &instance)?;
+    Ok((extension, optional))
   })
   .map_err(|error| {
     if error.contains("import") || error.contains("export") {
@@ -757,7 +797,7 @@ fn run(shared: &Weak<Shared>, setup: &Setup) -> Result<(), Failure> {
         }
       }
       Event::Call { request, reply } => {
-        match answer(&mut store, &extension, budgets.command, request) {
+        match answer(&mut store, &extension, &optional, budgets.command, request) {
           Ok(outcome) => {
             let _ = reply.send(outcome.map_err(|message| truncate(&message)));
           }
@@ -846,6 +886,7 @@ fn event_name(event: &WitEvent) -> &'static str {
 fn answer(
   store: &mut Store<StoreState>,
   extension: &Extension,
+  optional: &Optional,
   budget: Duration,
   request: Request,
 ) -> Result<Result<Answer, String>, String> {
@@ -879,6 +920,14 @@ fn answer(
       Request::OpenLink(link) => extension
         .call_open_link(&mut *store, link)?
         .map(Answer::OpenedLink),
+      Request::Definition(request) => match &optional.definition {
+        Some(func) => func.call(&mut *store, (*request,))?.0.map(Answer::Definition),
+        None => Ok(Answer::Definition(None)),
+      },
+      Request::References(request) => match &optional.references {
+        Some(func) => func.call(&mut *store, (*request,))?.0.map(Answer::References),
+        None => Ok(Answer::References(None)),
+      },
     })
   })
 }

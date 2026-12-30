@@ -1,4 +1,4 @@
-package flareite:extension@2.6.0;
+package flareite:extension@2.7.0;
 
 /// What the world's `provide-*` functions are asked and answer: completion,
 /// hover, text inserted as the user types, formatting, and code actions,
@@ -131,5 +131,21 @@ interface language-features {
     /// One of the extension's commands, run with `argument`.
     command: option<string>,
     argument: option<string>,
+  }
+
+  /// A place in a document to find a name's definition or references for
+  /// (2.7).
+  record location-request {
+    document: document-id,
+    version: u64,
+    position: position,
+  }
+
+  /// A range of a file (2.7): an absolute path, and the range in its text
+  /// as `files::read-file` reads it (an open file's document, unsaved
+  /// changes included), in UTF-8 columns like every position.
+  record location {
+    path: string,
+    range: range,
   }
 }

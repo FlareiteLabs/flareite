@@ -940,6 +940,20 @@ maxlength = 10
 optional = true
 description = "Documents the extension's code offers code actions for (provide-code-actions)."
 
+[elements.definition_providers]
+type = "array"
+itemtype = "types.languageProvider"
+maxlength = 10
+optional = true
+description = "Documents the extension's code finds definitions in (provide-definition, API 2.7): Go to Definition, across files."
+
+[elements.reference_providers]
+type = "array"
+itemtype = "types.languageProvider"
+maxlength = 10
+optional = true
+description = "Documents the extension's code finds references in (provide-references, API 2.7): Find References, across files."
+
 [elements.events]
 type = "array"
 itemtype = "string"

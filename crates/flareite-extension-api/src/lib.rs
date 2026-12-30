@@ -66,7 +66,7 @@ pub use bindings::{Guest, export_extension};
 use events::Event;
 use language_features::{
   AutoInsertRequest, CodeAction, CodeActionRequest, CompletionItem, CompletionRequest,
-  FormattingRequest, HoverRequest, Insertion,
+  FormattingRequest, HoverRequest, Insertion, Location, LocationRequest,
 };
 use links::LinkRequest;
 use quick_diff::Applied;
@@ -112,6 +112,24 @@ pub trait Extension: Sized + 'static {
 
   /// Markdown describing a place in a `[[hover_providers]]` language.
   fn provide_hover(&mut self, request: HoverRequest) -> Result<Option<String>, String> {
+    let _ = request;
+    Ok(None)
+  }
+
+  /// Where the name at a place in a `[[definition_providers]]` language is
+  /// defined (2.7); `None` to let Flareite look elsewhere.
+  fn provide_definition(&mut self, request: LocationRequest) -> Result<Option<Location>, String> {
+    let _ = request;
+    Ok(None)
+  }
+
+  /// Where the name at a place in a `[[reference_providers]]` language is
+  /// used, its definition included (2.7); `None` to let Flareite look
+  /// elsewhere.
+  fn provide_references(
+    &mut self,
+    request: LocationRequest,
+  ) -> Result<Option<Vec<Location>>, String> {
     let _ = request;
     Ok(None)
   }
@@ -331,6 +349,28 @@ macro_rules! register {
       ) -> ::core::result::Result<bool, ::std::string::String> {
         $crate::with_extension(&__FLAREITE_EXTENSION, |extension| {
           $crate::Extension::open_link(extension, request)
+        })
+      }
+
+      fn provide_definition(
+        request: $crate::language_features::LocationRequest,
+      ) -> ::core::result::Result<
+        ::core::option::Option<$crate::language_features::Location>,
+        ::std::string::String,
+      > {
+        $crate::with_extension(&__FLAREITE_EXTENSION, |extension| {
+          $crate::Extension::provide_definition(extension, request)
+        })
+      }
+
+      fn provide_references(
+        request: $crate::language_features::LocationRequest,
+      ) -> ::core::result::Result<
+        ::core::option::Option<::std::vec::Vec<$crate::language_features::Location>>,
+        ::std::string::String,
+      > {
+        $crate::with_extension(&__FLAREITE_EXTENSION, |extension| {
+          $crate::Extension::provide_references(extension, request)
         })
       }
     }

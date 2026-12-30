@@ -1,4 +1,4 @@
-package flareite:extension@2.6.0;
+package flareite:extension@2.7.0;
 
 /// The Flareite extension API, version 2. An extension is a WebAssembly
 /// component targeting this world. It can call only the functions it
@@ -11,10 +11,30 @@ package flareite:extension@2.6.0;
 /// runs; `handle-event`, for everything else it hears of (documents
 /// changing, its programs ending, its prompts being answered, its views and
 /// tabs needing content); and functions whose answers the editor waits for
-/// (completions, hover, formatting, provided texts, links). Calls never
-/// overlap: each runs to its end before the next starts. Those the
-/// extension's manifest doesn't call for are never called.
+/// (completions, hover, definitions, formatting, provided texts, links).
+/// Calls never overlap: each runs to its end before the next starts. Those
+/// the extension's manifest doesn't call for are never called.
 world extension {
+  include extension-base;
+  use language-features.{location, location-request};
+
+  /// Where the name at a place in a document of a language its
+  /// `[[definition_providers]]` name is defined (2.7); `none` when the
+  /// extension doesn't know, for Flareite to look elsewhere.
+  export provide-definition: func(request: location-request) -> result<option<location>, string>;
+
+  /// Every place the name at a place in a document of a language its
+  /// `[[reference_providers]]` name is used, its definition included (2.7);
+  /// `none` when the extension doesn't know, for Flareite to look elsewhere.
+  export provide-references: func(request: location-request) -> result<option<list<location>>, string>;
+}
+
+/// What every version 2 extension exports, 2.0 on. Flareite requires these
+/// of a component, and looks for the exports `extension` adds since (2.7:
+/// `provide-definition` and `provide-references`) only where they're
+/// called for, so extensions built against an older 2.x still load. A new
+/// minor version adds exports to `extension`, never here.
+world extension-base {
   use types.{activation, command-context, text-edit};
   use events.{event};
   use links.{link-request};

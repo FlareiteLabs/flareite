@@ -763,6 +763,10 @@ pub struct Contributions {
   pub auto_insert_providers: Vec<AutoInsertProviderContribution>,
   pub formatting_providers: Vec<LanguageProviderContribution>,
   pub code_action_providers: Vec<LanguageProviderContribution>,
+  /// (2.7)
+  pub definition_providers: Vec<LanguageProviderContribution>,
+  /// (2.7)
+  pub reference_providers: Vec<LanguageProviderContribution>,
 }
 
 impl Contributions {
@@ -780,6 +784,8 @@ impl Contributions {
       && self.auto_insert_providers.is_empty()
       && self.formatting_providers.is_empty()
       && self.code_action_providers.is_empty()
+      && self.definition_providers.is_empty()
+      && self.reference_providers.is_empty()
       && self.quick_diff.is_none()
       && self.layouts.is_empty()
       && self.link_handlers.is_empty()
@@ -858,6 +864,16 @@ impl Contributions {
   /// Whether it has a code action provider for documents of `language`.
   pub fn offers_code_actions(&self, language: &str) -> bool {
     provides(&self.code_action_providers, language)
+  }
+
+  /// Whether it has a definition provider for documents of `language`.
+  pub fn defines(&self, language: &str) -> bool {
+    provides(&self.definition_providers, language)
+  }
+
+  /// Whether it has a reference provider for documents of `language`.
+  pub fn finds_references(&self, language: &str) -> bool {
+    provides(&self.reference_providers, language)
   }
 
   /// The auto-insert providers for documents of `language`.
@@ -1195,6 +1211,8 @@ pub struct RawContributions {
   pub auto_insert_providers: Vec<RawAutoInsertProvider>,
   pub formatting_providers: Vec<RawLanguageProvider>,
   pub code_action_providers: Vec<RawLanguageProvider>,
+  pub definition_providers: Vec<RawLanguageProvider>,
+  pub reference_providers: Vec<RawLanguageProvider>,
 }
 
 /// Whether one of `providers` is for documents of `language`.
@@ -2189,6 +2207,16 @@ pub fn parse(
       "code_action_providers",
       raw.code_action_providers,
       &mut contributions.code_action_providers,
+    ),
+    (
+      "definition_providers",
+      raw.definition_providers,
+      &mut contributions.definition_providers,
+    ),
+    (
+      "reference_providers",
+      raw.reference_providers,
+      &mut contributions.reference_providers,
     ),
   ] {
     limit(kind, raw.len(), 10)?;

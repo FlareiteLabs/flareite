@@ -2183,6 +2183,56 @@ detail of at most 200 characters and an insert of at most 4 KiB; a hover is Mark
 64 KiB, shown above a language server's. Documents of a language with completion providers get
 the editor's completion, and the providers' trigger characters, even without a language server.
 
+### Definitions and references
+
+An extension's code can answer Go to Definition and Find References for documents of its
+languages (API 2.7, [ADR 0065](adr/0065-optional-exports-for-definitions-and-references.md)),
+in other files as well as the document: a name defined in another file of a package, or in a
+dependency. Declare providers in the manifest; they need the `documents_read` permission, and
+reading other files needs `files_read`:
+
+```toml
+[[definition_providers]]
+languages = ["wit"]
+
+[[reference_providers]]
+languages = ["wit"]
+```
+
+Flareite calls `provide-definition` (or `provide-references`) with the document, its version,
+and the position. A location is an absolute path and a range in that file's text as the
+extension read it: an open file's document, so read files with `files::read-file`, which reads
+open documents live.
+
+```rust
+use flareite_extension_api::language_features::{Location, LocationRequest};
+use flareite_extension_api::types::{Position, Range};
+
+fn provide_definition(&mut self, request: LocationRequest) -> Result<Option<Location>, String> {
+  Ok(Some(Location {
+    path: "/home/me/project/types.wit".into(),
+    range: Range {
+      start: Position { line: 3, column: 9 },
+      end: Position { line: 3, column: 14 },
+    },
+  }))
+}
+
+fn provide_references(&mut self, _: LocationRequest) -> Result<Option<Vec<Location>>, String> {
+  Ok(None) // not a name the extension knows: ask the next provider
+}
+```
+
+- **Who answers.** A language server that has the capability answers alone, as before. Without
+  one (none runs, or it can't), the providers are asked in turn, and the first that answers
+  `Some` is used; if none does, the language's [symbol query](#symbols) answers within the
+  document. `Some` with no references is an answer: there are none.
+- **Include the definition** in the references, as language servers do.
+- Flareite waits up to two seconds. At most 10,000 references; a location with a path that isn't
+  absolute, of more than 4 KiB, or a range that ends before it starts, is dropped.
+- Both exports are optional: an extension that declares no provider needn't implement them, and
+  the SDK's defaults answer `None` ([Versioning](#versioning)).
+
 ### Formatting and code actions
 
 An extension's code can format documents of its languages, and offer code actions (quick fixes
@@ -2546,7 +2596,7 @@ message saying so. Rust on `wasm32-unknown-unknown` is the supported path for no
 
 ## Versioning
 
-The WIT package is versioned: `flareite:extension@2.6.0`, `api_version = "2"`. Its history is in
+The WIT package is versioned: `flareite:extension@2.7.0`, `api_version = "2"`. Its history is in
 the API's [CHANGELOG](../crates/flareite-extension-api/CHANGELOG.md).
 
 - **Additions** arrive as minor versions of the package (2.1, 2.2, ...), and Wasmtime links
@@ -2559,6 +2609,14 @@ the API's [CHANGELOG](../crates/flareite-extension-api/CHANGELOG.md).
   fail to load. So a minor version never changes an existing type. In particular the `event`
   variant can't gain a case within version 2, so new happenings arrive through existing events
   or new functions ([ADR 0057](adr/0057-interactive-programs-and-terminals.md)).
+- **New exports are optional.** A component built before an export existed doesn't have it, and
+  Wasmtime refuses a component that lacks one of its world's exports. So the WIT has two worlds:
+  `extension-base`, the exports of 2.0 through 2.6, which every component has and Flareite
+  requires, and `extension`, which includes it and adds the exports since
+  (`provide-definition` and `provide-references`, 2.7). Extensions build against `extension`, as
+  before; Flareite looks the newer exports up when it instantiates a component, and treats a
+  missing one as a provider that knows nothing
+  ([ADR 0065](adr/0065-optional-exports-for-definitions-and-references.md)).
 - **Breaking changes** get a new major version and a new `api_version`. Flareite loads one major
   version: a manifest for another is refused before loading, saying the extension must be
   updated.

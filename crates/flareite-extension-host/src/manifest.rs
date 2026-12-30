@@ -277,6 +277,10 @@ struct RawManifest {
   #[serde(default)]
   code_action_providers: Vec<contributions::RawLanguageProvider>,
   #[serde(default)]
+  definition_providers: Vec<contributions::RawLanguageProvider>,
+  #[serde(default)]
+  reference_providers: Vec<contributions::RawLanguageProvider>,
+  #[serde(default)]
   events: Vec<String>,
   build: Option<RawBuild>,
 }
@@ -628,6 +632,8 @@ pub fn parse(
       auto_insert_providers: raw.auto_insert_providers,
       formatting_providers: raw.formatting_providers,
       code_action_providers: raw.code_action_providers,
+      definition_providers: raw.definition_providers,
+      reference_providers: raw.reference_providers,
     },
     &raw.id,
     &commands,
@@ -637,11 +643,13 @@ pub fn parse(
     && contributions.hover_providers.is_empty()
     && contributions.auto_insert_providers.is_empty()
     && contributions.formatting_providers.is_empty()
-    && contributions.code_action_providers.is_empty())
+    && contributions.code_action_providers.is_empty()
+    && contributions.definition_providers.is_empty()
+    && contributions.reference_providers.is_empty())
     && !permissions.contains(&Permission::DocumentsRead)
   {
     return Err(invalid(
-      "completion_providers, hover_providers, auto_insert_providers, formatting_providers, and code_action_providers need the documents_read permission",
+      "completion_providers, hover_providers, auto_insert_providers, formatting_providers, code_action_providers, definition_providers, and reference_providers need the documents_read permission",
     ));
   }
   // The editor starts language servers itself, and pages' policies carry
@@ -2074,6 +2082,14 @@ auto_close_before = ";)"
       (
         fields::<RawLanguageProvider>(),
         item("code_action_providers"),
+      ),
+      (
+        fields::<RawLanguageProvider>(),
+        item("definition_providers"),
+      ),
+      (
+        fields::<RawLanguageProvider>(),
+        item("reference_providers"),
       ),
       (
         fields::<RawAutoInsertProvider>(),

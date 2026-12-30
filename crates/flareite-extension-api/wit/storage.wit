@@ -1,4 +1,4 @@
-package flareite:extension@2.6.0;
+package flareite:extension@2.7.0;
 
 /// Small values the extension keeps across sessions, as JSON text: global
 /// ones, and the open folder's or workspace's. Its webview pages share them

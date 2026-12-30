@@ -61,13 +61,17 @@ pub mod webview;
 mod worker;
 mod workspace;
 
-/// Host bindings generated from the WIT interface.
+/// Host bindings generated from the WIT interface: for `extension-base`,
+/// the exports every version 2 extension has. The ones `extension` adds
+/// since 2.0 are looked up where they're there ([`worker::Optional`]).
 mod bindings {
   wasmtime::component::bindgen!({
     path: "../flareite-extension-api/wit",
-    world: "extension",
+    world: "extension-base",
     additional_derives: [PartialEq],
   });
+
+  pub use self::ExtensionBase as Extension;
 }
 
 use std::collections::BTreeMap;

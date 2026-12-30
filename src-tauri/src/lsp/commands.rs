@@ -13,7 +13,9 @@ use flareite_extension_host::preview::{
   self, LinkTarget, PreviewContent, PreviewElement, PreviewNode,
 };
 use flareite_lsp::LspError;
-use flareite_lsp::convert::{PositionEncoding, to_offset, to_offsets, to_position, uri_to_path};
+use flareite_lsp::convert::{
+  PositionEncoding, path_to_uri, to_offset, to_offsets, to_position, uri_to_path,
+};
 use flareite_lsp::lsp_types::request::{Completion, GotoDefinition, HoverRequest, References};
 use flareite_lsp::lsp_types::{
   CompletionContext, CompletionItemKind, CompletionParams, CompletionResponse, CompletionTextEdit,
@@ -343,7 +345,16 @@ pub async fn lsp_definition(
 ) -> Result<Option<LocationDto>, CommandError> {
   let id = DocumentId::from_raw(id);
   let prepared = prepare(&app, id, position)?;
-  let from_query = || -> Result<_, CommandError> {
+  // Without a server that answers: extensions' definition providers, then
+  // the language's symbol query, which knows only the document.
+  let elsewhere = async || -> Result<_, CommandError> {
+    if let Some(found) = extension_locations(&app, &prepared, id, false).await? {
+      return Ok(found.into_iter().next().map(|reference| LocationDto {
+        path: reference.path,
+        start: reference.start,
+        end: reference.end,
+      }));
+    }
     Ok(
       with_query(&app, id, |document, path| {
         super::query_symbols::definition(&app, document, path, prepared.offset)
@@ -352,13 +363,13 @@ pub async fn lsp_definition(
     )
   };
   let Some(target) = &prepared.target else {
-    return from_query();
+    return elsewhere().await;
   };
   if matches!(
     target.server.capabilities().definition_provider,
     None | Some(OneOf::Left(false))
   ) {
-    return from_query();
+    return elsewhere().await;
   }
   let params = GotoDefinitionParams {
     text_document_position_params: prepared.position_params(target),
@@ -411,19 +422,24 @@ pub async fn lsp_references(
 ) -> Result<Option<Vec<ReferenceDto>>, CommandError> {
   let id = DocumentId::from_raw(id);
   let prepared = prepare(&app, id, position)?;
-  let from_query = || {
+  // Without a server that answers: extensions' reference providers, then
+  // the language's symbol query, which knows only the document.
+  let elsewhere = async || -> Result<_, CommandError> {
+    if let Some(found) = extension_locations(&app, &prepared, id, true).await? {
+      return Ok(Some(found));
+    }
     with_query(&app, id, |document, path| {
       super::query_symbols::references(&app, document, path, prepared.offset)
     })
   };
   let Some(target) = &prepared.target else {
-    return from_query();
+    return elsewhere().await;
   };
   if matches!(
     target.server.capabilities().references_provider,
     None | Some(OneOf::Left(false))
   ) {
-    return from_query();
+    return elsewhere().await;
   }
   let params = ReferenceParams {
     text_document_position: prepared.position_params(target),
@@ -451,6 +467,59 @@ pub async fn lsp_references(
     .collect();
   Ok(Some(
     resolve(&app, target.server.encoding(), locations).await?,
+  ))
+}
+
+/// What extensions' definition providers (or, with `references`, their
+/// reference providers) answer for the document's language at the request's
+/// place, resolved in the files' texts; `None` when none provides or knows.
+async fn extension_locations(
+  app: &AppHandle,
+  prepared: &Prepared,
+  id: DocumentId,
+  references: bool,
+) -> Result<Option<Vec<ReferenceDto>>, CommandError> {
+  let Some(language) = prepared.language.clone() else {
+    return Ok(None);
+  };
+  let provides = providers(app).is_some_and(|host| {
+    if references {
+      host.finds_references(&language)
+    } else {
+      host.defines(&language)
+    }
+  });
+  if !provides {
+    return Ok(None);
+  }
+  let request = prepared.feature_request(id);
+  let asking = app.clone();
+  let found = blocking(move || {
+    let host = providers(&asking)?;
+    if references {
+      host.references(&language, request)
+    } else {
+      host.definition(&language, request).map(|found| vec![found])
+    }
+  })
+  .await?;
+  let Some(found) = found else {
+    return Ok(None);
+  };
+  let locations = found
+    .into_iter()
+    .filter_map(|location| {
+      let uri = path_to_uri(&location.path)?;
+      let position = |(line, column): (u32, u32)| flareite_lsp::lsp_types::Position {
+        line,
+        character: column,
+      };
+      let range = Range::new(position(location.range.start), position(location.range.end));
+      Some((uri, range))
+    })
+    .collect();
+  Ok(Some(
+    resolve(app, PositionEncoding::Utf8, locations).await?,
   ))
 }
 
