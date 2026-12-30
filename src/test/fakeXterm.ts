@@ -135,3 +135,11 @@ export class FakeFitAddon {
   dispose(): void {}
   fit(): void {}
 }
+
+export class FakeWebglAddon {
+  activate(): void {}
+  dispose(): void {}
+  onContextLoss(): { dispose(): void } {
+    return { dispose() {} }
+  }
+}

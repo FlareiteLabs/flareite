@@ -790,7 +790,7 @@ emulates the terminal in the frontend (`src/terminal/`). The decisions are in
  ───────────────────                     ──────────────────────────────          ─────
  keys, paste, replies ── terminal_write ─▶ input queue ── writer thread ───────▶ pty
  drawn output ───── terminal_acknowledge ─▶ flow control ◀─┐
- Channel ◀── output, replay, exited ◀──── history ◀── reader thread (UTF-8) ◀── pty
+ Channel ◀── output, replay, exited ◀──── history ◀── sender thread ◀── reader thread (UTF-8) ◀── pty
                                                        waiter thread ◀── exit
 ```
 
@@ -805,8 +805,15 @@ emulates the terminal in the frontend (`src/terminal/`). The decisions are in
   default) in the workspace folder, or the home folder, on a blocking thread. The tab shows the
   profile's name. At most 32 terminals are open at once.
 - **Threads.** Each terminal has a writer draining a bounded input queue, a reader decoding
-  output as UTF-8, and a waiter that closes the pseudoterminal when the shell exits and reports
-  the exit after the last output.
+  output as UTF-8, a sender passing it on, and a waiter that closes the pseudoterminal when the
+  shell exits and reports the exit after the last output.
+- **Batching.** Every message on a channel costs the webview's main thread a script to run, and
+  a build prints in many small writes. The sender gathers output read within 5 ms of its last
+  message into the next one (`flareite-terminal/src/batch.rs`), up to 64 KiB, as VS Code's
+  terminals do; output after a quiet spell, such as a typed key's echo, goes at once.
+- **Drawing.** xterm.js draws with its WebGL renderer (`@xterm/addon-webgl`), made again each
+  time the terminal is shown, since a context belongs to its window. Without WebGL, or when its
+  context is lost, the DOM renderer draws.
 - **Flow control.** The frontend acknowledges output in steps of 50,000 UTF-16 units. Reading
   pauses at 500,000 unacknowledged units and resumes below 100,000, so the program blocks
   instead of flooding the webview.

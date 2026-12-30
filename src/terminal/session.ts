@@ -8,6 +8,7 @@
  * backend has named the terminal are queued.
  */
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { isMac } from '../editor/keymap'
@@ -106,6 +107,8 @@ export function isClipboardKey(event: KeyboardEvent, hasSelection: boolean, mac:
 export class TerminalSession {
   readonly xterm: Terminal
   private readonly fitAddon = new FitAddon()
+  /** Draws with the GPU; without it (none, or its context was lost), the DOM renderer draws. */
+  private webgl: WebglAddon | null = null
   private readonly events: SessionEvents
   /** Set once the backend has created or attached the terminal. */
   private id: number | null = null
@@ -199,7 +202,31 @@ export class TerminalSession {
     } else {
       this.xterm.open(parent)
     }
+    this.useWebgl()
     this.fit()
+  }
+
+  /**
+   * Draws with WebGL, far faster than the DOM when a build prints, starting
+   * afresh in the window the terminal is now in (a context is its
+   * window's). Without WebGL, the DOM renderer stays.
+   */
+  private useWebgl(): void {
+    this.webgl?.dispose()
+    this.webgl = null
+    try {
+      const addon = new WebglAddon()
+      addon.onContextLoss(() => {
+        addon.dispose()
+        if (this.webgl === addon) {
+          this.webgl = null
+        }
+      })
+      this.xterm.loadAddon(addon)
+      this.webgl = addon
+    } catch {
+      // No WebGL here.
+    }
   }
 
   /** Resizes the terminal to fill its element, if it's visible. */
@@ -220,6 +247,8 @@ export class TerminalSession {
   }
 
   dispose(): void {
+    this.webgl?.dispose()
+    this.webgl = null
     this.xterm.dispose()
   }
 

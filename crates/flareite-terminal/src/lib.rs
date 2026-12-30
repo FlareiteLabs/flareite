@@ -5,13 +5,15 @@
 //! text, to whoever is attached. Terminal emulation (escape sequences,
 //! drawing, selection) happens in the frontend; this crate moves bytes.
 //!
-//! Three threads serve each terminal: one writes queued input (so callers
-//! never block on a program that isn't reading), one reads output, and one
-//! waits for the shell to exit. Output is decoded as UTF-8
-//! ([`utf8::Utf8Stream`]), kept in a bounded history so a new frontend can
-//! replay it ([`history::History`]), and paced by acknowledgements from the
-//! frontend ([`flow`]).
+//! Four threads serve each terminal: one writes queued input (so callers
+//! never block on a program that isn't reading), one reads output, one
+//! sends it on, gathered into fewer messages ([`batch`]), and one waits for
+//! the shell to exit. Output is decoded as UTF-8 ([`utf8::Utf8Stream`]),
+//! kept in a bounded history so a new frontend can replay it
+//! ([`history::History`]), and paced by acknowledgements from the frontend
+//! ([`flow`]).
 
+pub mod batch;
 pub mod flow;
 pub mod history;
 pub mod profiles;
@@ -23,10 +25,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::batch::Batch;
 use crate::flow::Flow;
 use crate::history::History;
 use crate::utf8::Utf8Stream;
@@ -145,6 +148,8 @@ struct Output {
 
 struct Shared {
   output: Mutex<Output>,
+  /// Output read and not yet sent.
+  batch: Batch,
   flow: Flow,
   /// Dropped when the shell exits, which closes the pseudoterminal.
   master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -162,9 +167,6 @@ impl Shared {
 
   /// Records and forwards output. Returns false once the terminal is done.
   fn deliver(&self, text: String) -> bool {
-    if !self.flow.wait_for_room() {
-      return false;
-    }
     let mut output = self.output();
     if output.exit.is_some() {
       return false;
@@ -244,6 +246,7 @@ impl Terminal {
         history: History::new(HISTORY_LIMIT),
         exit: None,
       }),
+      batch: Batch::default(),
       flow: Flow::default(),
       master: Mutex::new(Some(pair.master)),
       reaped: AtomicBool::new(false),
@@ -257,6 +260,13 @@ impl Terminal {
         let shared = shared.clone();
         spawn_thread("terminal-reader", move || {
           read_loop(reader, &shared);
+          shared.batch.close();
+        })
+      })
+      .and_then(|()| {
+        let shared = shared.clone();
+        spawn_thread("terminal-sender", move || {
+          send_loop(&shared);
           let _ = reader_done.send(());
         })
       })
@@ -269,6 +279,7 @@ impl Terminal {
     if let Err(error) = started {
       let _ = killer.kill();
       shared.flow.close();
+      shared.batch.close();
       return Err(pty_error(&error));
     }
 
@@ -404,14 +415,28 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: &Shared) {
       Err(_) => break,
     };
     let text = decoder.decode(&buffer[..read]);
-    if !text.is_empty() && !shared.deliver(text) {
+    if !text.is_empty() && !(shared.flow.wait_for_room() && shared.batch.push(&text)) {
       return;
     }
   }
   let rest = decoder.finish();
   if !rest.is_empty() {
-    shared.deliver(rest);
+    shared.batch.push(&rest);
   }
+}
+
+/// Sends what's read, gathered into messages at most one [`batch::WINDOW`]
+/// apart, until the reader is done and all of it is sent.
+fn send_loop(shared: &Shared) {
+  let mut not_before = Instant::now();
+  while let Some(text) = shared.batch.take(not_before) {
+    if !shared.deliver(text) {
+      break;
+    }
+    not_before = Instant::now() + batch::WINDOW;
+  }
+  // Releases a reader waiting to add more.
+  shared.batch.close();
 }
 
 fn wait_loop(
