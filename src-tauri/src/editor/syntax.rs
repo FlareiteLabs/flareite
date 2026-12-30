@@ -27,7 +27,7 @@ use flareite_core::{Document, DocumentId, MAX_DISPLAY_LINE_BYTES, ViewId};
 use flareite_syntax::{
   Language, Registry, Span, SyntaxTree, apply_edits, deadline, fold_ranges, highlight_lines, parse,
 };
-use flareite_tasks::Priority;
+use flareite_tasks::{EndGuard, Ended, Priority};
 use flareite_text::{TextBuffer, TextSnapshot, Version};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -67,6 +67,17 @@ struct ParseJob {
   snapshot: TextSnapshot,
   old: Option<SyntaxTree>,
   version: Version,
+  /// Ends the parse's [`Pending`] when the job goes.
+  _guard: EndGuard,
+}
+
+/// A background parse that's running or queued.
+struct Pending {
+  version: Version,
+  /// Set when its job went. If its result didn't reach the state (the job
+  /// was dropped from the worker pool's full queue, or cancelled), the next
+  /// update starts another instead of waiting for it.
+  ended: Ended,
 }
 
 struct DocumentSyntax {
@@ -78,8 +89,8 @@ struct DocumentSyntax {
   parsed: Version,
   /// The version `tree`'s positions have been edited to.
   edited: Version,
-  /// The version a background parse is running for.
-  pending: Option<Version>,
+  /// The background parse running or queued, if any.
+  pending: Option<Pending>,
   /// Changes whenever `tree` does, so spans found with the same generation
   /// for the same text version are still current.
   generation: u64,
@@ -106,6 +117,13 @@ impl DocumentSyntax {
   fn update(&mut self, buffer: &TextBuffer) -> Option<ParseJob> {
     let version = buffer.version();
     self.follow_edits(buffer);
+    if self
+      .pending
+      .as_ref()
+      .is_some_and(|pending| pending.ended.is_ended())
+    {
+      self.pending = None;
+    }
     if (self.tree.is_some() && self.parsed == version) || self.pending.is_some() {
       return None;
     }
@@ -123,13 +141,15 @@ impl DocumentSyntax {
       self.generation += 1;
       return None;
     }
-    self.pending = Some(version);
+    let (ended, guard) = Ended::new();
+    self.pending = Some(Pending { version, ended });
     Some(ParseJob {
       language: self.language.clone(),
       registry: self.registry.clone(),
       snapshot: buffer.snapshot(),
       old: self.tree.clone(),
       version,
+      _guard: guard,
     })
   }
 
@@ -155,7 +175,11 @@ impl DocumentSyntax {
   /// Takes the result of a background parse of `version`. Returns whether
   /// the highlighting may have changed.
   fn finish(&mut self, version: Version, tree: Option<SyntaxTree>, buffer: &TextBuffer) -> bool {
-    if self.pending == Some(version) {
+    if self
+      .pending
+      .as_ref()
+      .is_some_and(|pending| pending.version == version)
+    {
       self.pending = None;
     }
     let Some(mut tree) = tree else {
@@ -664,6 +688,22 @@ mod tests {
       version: version.get(),
       ranges: vec![[lines.start, lines.end]],
     })
+  }
+
+  #[test]
+  fn a_parse_whose_job_went_starts_again() {
+    let buffer = TextBuffer::from_text("fn main() {}\n");
+    let mut syntax = rust();
+    let job = syntax.update(&buffer).expect("a background parse");
+    // Queued or running: no second one.
+    assert!(syntax.update(&buffer).is_none());
+    // Dropped without finishing, as when the worker pool's queue is full.
+    drop(job);
+    let job = syntax.update(&buffer).expect("another background parse");
+    let tree = run(&job);
+    assert!(syntax.finish(job.version, tree, &buffer));
+    drop(job);
+    assert!(syntax.update(&buffer).is_none(), "parsed");
   }
 
   #[test]

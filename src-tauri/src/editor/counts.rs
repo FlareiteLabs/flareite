@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use flareite_core::{Document, DocumentId, MAX_MATCHES};
-use flareite_tasks::Priority;
+use flareite_tasks::{Ended, Priority};
 use flareite_text::{SearchQuery, Version};
 use tauri::{AppHandle, Manager};
 
@@ -21,7 +21,20 @@ use crate::perf::Perf;
 #[derive(Default)]
 struct Entry {
   done: Option<Arc<MatchCount>>,
-  pending: Option<(Version, SearchQuery)>,
+  /// The count queued or running, until its task goes: one dropped from the
+  /// worker pool's full queue is scheduled again when asked for.
+  pending: Option<(Version, SearchQuery, Ended)>,
+}
+
+impl Entry {
+  fn is_pending(&self, version: Version, query: &SearchQuery) -> bool {
+    self
+      .pending
+      .as_ref()
+      .is_some_and(|(pending, counted, ended)| {
+        *pending == version && counted == query && !ended.is_ended()
+      })
+  }
 }
 
 #[derive(Default)]
@@ -46,14 +59,16 @@ impl MatchCounts {
   pub fn schedule(&self, app: &AppHandle, document: &Document, query: &SearchQuery) {
     let id = document.id();
     let version = document.version();
-    {
+    let guard = {
       let mut entries = self.lock();
       let entry = entries.entry(id).or_default();
-      if entry.pending.as_ref() == Some(&(version, query.clone())) {
+      if entry.is_pending(version, query) {
         return;
       }
-      entry.pending = Some((version, query.clone()));
-    }
+      let (ended, guard) = Ended::new();
+      entry.pending = Some((version, query.clone(), ended));
+      guard
+    };
     let snapshot = document.buffer().snapshot();
     let query = query.clone();
     let app = app.clone();
@@ -64,6 +79,7 @@ impl MatchCounts {
       {
         let app = app.clone();
         move |token| {
+          let _guard = guard;
           let started = Instant::now();
           let Ok(searcher) = query.compile() else {
             return;
@@ -82,7 +98,7 @@ impl MatchCounts {
           {
             let mut entries = counts.lock();
             let entry = entries.entry(id).or_default();
-            if entry.pending.as_ref() == Some(&(version, query.clone())) {
+            if entry.is_pending(version, &query) {
               entry.pending = None;
             }
             entry.done = Some(Arc::new(MatchCount {

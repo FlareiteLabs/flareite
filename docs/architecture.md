@@ -79,7 +79,10 @@ and hardening decisions (crash recovery, accessibility, regression checks) in
 
 All background work runs on one `flareite-tasks` scheduler owned by the app: a fixed pool of
 worker threads (CPU cores − 1, between one and four) with three priorities and a queue of at most
-256 tasks. When the queue is full, the least important, oldest task is dropped.
+256 tasks. When the queue is full, the least important, oldest task is dropped. State that
+remembers a task is queued (a document's background parse, a match count) holds an `Ended` flag
+whose guard the task owns, set when the task goes, run or not, so a dropped task is started again
+when next needed instead of being waited for.
 
 - Tasks are **keyed**. A new task with the same key cancels a queued or running one, so only the
   latest search, match count, or reload of a file runs.
@@ -635,7 +638,8 @@ after Save As or when the languages change.
   priority) over a snapshot, with the edited old tree, and can be cancelled. Its result is caught
   up with any edits made meanwhile, stored, and announced with a `syntaxUpdated` event that makes
   the editor refetch. Only one background parse per document runs at a time, so continuous typing
-  in a large file costs at most one wasted 3 ms attempt per background parse.
+  in a large file costs at most one wasted 3 ms attempt per background parse. A parse dropped from
+  the scheduler's full queue, or cancelled, doesn't count: the next view starts another.
 - **Highlighting covers only the viewport.** The highlight query runs over the visible lines'
   byte range (each line limited to the 16 KiB display limit), reading the rope through a
   `TextProvider` without copying the document. Overlapping captures resolve by painting wide
