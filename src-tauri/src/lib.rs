@@ -396,6 +396,10 @@ pub fn run() {
       if let Some(perf) = handle.try_state::<perf::Perf>() {
         perf.scheduler.shutdown();
       }
+      // The window state's last changes.
+      if let Some(store) = handle.try_state::<ui_state::UiStateStore>() {
+        store.flush();
+      }
       // Installs the update the user restarted for, then starts again.
       app_update::install_on_exit(handle);
       if let Some(guard) = handle.try_state::<logging::LogGuard>() {

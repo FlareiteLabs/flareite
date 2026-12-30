@@ -339,7 +339,9 @@ timestamp granularity and with the same length isn't detected.
   `sessions/no-folder.json`): its open files, the active file, and the frontend's layout (the
   dock's tree, with its documents, terminals, layout tabs, and windows, and the expanded folders)
   ([ADR 0062](adr/0062-a-layout-for-each-folder.md)). Both are written atomically on every
-  change; the frontend debounces its layout updates by 500 ms. On launch the folder and its
+  change, by a thread of their own (`ui-state-writer`) that writes each file's latest contents,
+  so commands on the main thread never wait for the disk; reading a session, and exiting, wait
+  for it. The frontend debounces its layout updates by 500 ms. On launch the folder and its
   session's files are reopened, then any files named on the command line, the last of which
   becomes active. Unsaved changes are backed up only for crash recovery (see below), not kept
   across a normal close, so closing still asks about them.

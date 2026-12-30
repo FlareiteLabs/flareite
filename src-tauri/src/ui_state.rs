@@ -1,6 +1,8 @@
 //! Window and session state restored on the next launch (ADR 0062), as
 //! JSON in the app's local data directory, written atomically whenever it
-//! changes.
+//! changes, by a thread of its own: saving syncs the file to the disk, which
+//! a build keeping the disk busy can make take a while, and commands that
+//! change the state run on the main thread.
 //!
 //! - **Global** (`state.json`): what's open (a folder or a workspace, ADR
 //!   0063), what was opened recently, files' folded regions, the frontend's
@@ -13,9 +15,10 @@
 //!   earlier one, which would write one folder's layout into another's, are
 //!   dropped.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -89,6 +92,119 @@ pub struct UiStateStore {
   current: Mutex<Current>,
   /// When set (benchmark runs), changes are kept in memory only.
   ephemeral: AtomicBool,
+  writer: Arc<Writer>,
+}
+
+/// Writes files on a thread of its own, the latest contents of each, so
+/// changing the state never waits for the disk.
+#[derive(Default)]
+struct Writer {
+  state: Mutex<WriterState>,
+  changed: Condvar,
+}
+
+#[derive(Default)]
+struct WriterState {
+  /// The contents to write, by file; `None` removes the file.
+  pending: HashMap<PathBuf, Option<Vec<u8>>>,
+  /// Writing what it took.
+  busy: bool,
+  closed: bool,
+}
+
+impl Writer {
+  fn lock(&self) -> MutexGuard<'_, WriterState> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// Starts its thread; without one, writes are made as they're asked.
+  fn start() -> Arc<Self> {
+    let writer = Arc::new(Self::default());
+    let running = writer.clone();
+    let started = std::thread::Builder::new()
+      .name("ui-state-writer".into())
+      .spawn(move || running.run());
+    if let Err(error) = started {
+      tracing::warn!(%error, "could not start the window state's writer");
+      writer.lock().closed = true;
+    }
+    writer
+  }
+
+  fn queue(&self, path: PathBuf, contents: Option<Vec<u8>>) {
+    let mut state = self.lock();
+    if state.closed {
+      drop(state);
+      write_now(&path, contents.as_deref());
+      return;
+    }
+    state.pending.insert(path, contents);
+    self.changed.notify_all();
+  }
+
+  fn run(&self) {
+    loop {
+      let taken = {
+        let mut state = self.lock();
+        while state.pending.is_empty() && !state.closed {
+          state = self
+            .changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner);
+        }
+        if state.pending.is_empty() {
+          return;
+        }
+        state.busy = true;
+        std::mem::take(&mut state.pending)
+      };
+      for (path, contents) in taken {
+        write_now(&path, contents.as_deref());
+      }
+      self.lock().busy = false;
+      self.changed.notify_all();
+    }
+  }
+
+  /// Waits for everything queued to be written.
+  fn flush(&self) {
+    let mut state = self.lock();
+    while (state.busy || !state.pending.is_empty()) && !state.closed {
+      state = self
+        .changed
+        .wait(state)
+        .unwrap_or_else(PoisonError::into_inner);
+    }
+  }
+
+  /// Writes what's queued, and the rest as it's asked.
+  fn close(&self) {
+    self.flush();
+    self.lock().closed = true;
+    self.changed.notify_all();
+  }
+}
+
+fn write_now(path: &Path, contents: Option<&[u8]>) {
+  let written = match contents {
+    Some(bytes) => path
+      .parent()
+      .map_or(Ok(()), std::fs::create_dir_all)
+      .and_then(|()| flareite_workspace::write_file_atomically(path, bytes)),
+    None => match std::fs::remove_file(path) {
+      Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+      _ => Ok(()),
+    },
+  };
+  if let Err(error) = written {
+    tracing::warn!(%error, file = %path.display(), "could not save window state");
+  }
+}
+
+impl Drop for UiStateStore {
+  fn drop(&mut self) {
+    self.writer.close();
+  }
 }
 
 impl UiStateStore {
@@ -119,6 +235,7 @@ impl UiStateStore {
         generation: 1,
       }),
       ephemeral: AtomicBool::new(false),
+      writer: Writer::start(),
     };
     let workspace = state.workspace.clone();
     let session = match store.read_session(workspace.as_ref()) {
@@ -183,11 +300,23 @@ impl UiStateStore {
   }
 
   fn write_state(&self, state: &UiState) {
-    if let Some(dir) = self.writes()
-      && let Err(error) = write_atomically(&dir.join(FILE_NAME), state)
-    {
-      tracing::warn!(%error, "could not save window state");
+    if let Some(dir) = self.writes() {
+      self.write(dir.join(FILE_NAME), state);
     }
+  }
+
+  /// Queues `value` to be written to `file`.
+  fn write(&self, file: PathBuf, value: &impl Serialize) {
+    match serde_json::to_vec_pretty(value) {
+      Ok(bytes) => self.writer.queue(file, Some(bytes)),
+      Err(error) => tracing::warn!(%error, "could not save window state"),
+    }
+  }
+
+  /// Waits for the changes made so far to be on disk, before the app
+  /// exits.
+  pub fn flush(&self) {
+    self.writer.flush();
   }
 
   /// The local data directory, if there is one.
@@ -260,7 +389,9 @@ impl UiStateStore {
     if let (Some(dir), Some(previous)) = (self.writes(), previous)
       && previous != *workspace
     {
-      let _ = std::fs::remove_file(Self::session_file(dir, Some(&previous)));
+      self
+        .writer
+        .queue(Self::session_file(dir, Some(&previous)), None);
     }
   }
 
@@ -273,6 +404,8 @@ impl UiStateStore {
   /// unreadable, or another's whose name hashes the same).
   fn read_session(&self, workspace: Option<&WorkspaceId>) -> Option<Session> {
     let file = Self::session_file(self.dir.as_deref()?, workspace);
+    // As last saved, not as before a write still queued.
+    self.writer.flush();
     let text = std::fs::read_to_string(&file).ok()?;
     let session: Session = serde_json::from_str(&text)
       .inspect_err(
@@ -286,19 +419,8 @@ impl UiStateStore {
     let Some(dir) = self.writes() else {
       return;
     };
-    let file = Self::session_file(dir, session.workspace.as_ref());
-    if let Err(error) = write_atomically(&file, session) {
-      tracing::warn!(%error, "could not save the session");
-    }
+    self.write(Self::session_file(dir, session.workspace.as_ref()), session);
   }
-}
-
-fn write_atomically(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent)?;
-  }
-  let bytes = serde_json::to_vec_pretty(value)?;
-  flareite_workspace::write_file_atomically(path, &bytes)
 }
 
 /// Records which files are open, after documents are opened, closed, or saved
@@ -407,6 +529,7 @@ mod tests {
       session.layout = serde_json::json!({ "expanded": ["/projects/demo/src"] });
       session.open_files = vec![PathBuf::from("/projects/demo/a.rs")];
     });
+    store.flush();
     let reloaded = UiStateStore::load(Some(dir.path().to_path_buf()));
     assert_eq!(reloaded.get(), store.get());
     assert_eq!(reloaded.session(), store.session());
@@ -517,10 +640,31 @@ mod tests {
     assert_eq!(store.get().shared["zoom"], 1.25);
     assert_eq!(store.get().last_update_check, Some(7));
     // Moved for good: loading again reads the session file.
+    store.flush();
     let reloaded = UiStateStore::load(Some(dir.path().to_path_buf()));
     assert_eq!(reloaded.session(), session);
     let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).expect("read");
     assert!(!text.contains("openFiles"));
+  }
+
+  #[test]
+  fn writes_are_on_disk_once_flushed_or_dropped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = dir.path().join(FILE_NAME);
+    let store = UiStateStore::load(Some(dir.path().to_path_buf()));
+    for zoom in 1..=20 {
+      store.update(|state| state.shared = serde_json::json!({ "zoom": zoom }));
+    }
+    store.flush();
+    let text = std::fs::read_to_string(&file).expect("written");
+    assert!(text.contains("20"), "the latest: {text}");
+    store.update(|state| state.shared = serde_json::json!({ "zoom": 0.5 }));
+    drop(store);
+    let text = std::fs::read_to_string(&file).expect("written");
+    assert!(
+      text.contains("0.5"),
+      "written before the store went: {text}"
+    );
   }
 
   #[test]
